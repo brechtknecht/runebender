@@ -117,6 +117,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
             modes::glyph_editor::EditorEvent::ToggleComponentAlignment => {
                 app.command_toggle_component_alignment();
             }
+            modes::glyph_editor::EditorEvent::RoundCorners => app.command_round_corners(),
             modes::glyph_editor::EditorEvent::AiShapeBox { rect } => app.shapes_box_set(rect),
             modes::glyph_editor::EditorEvent::AiShapeDraw { rect, seed } => {
                 app.shapes_redraw(rect, seed);

@@ -9,6 +9,22 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Added
 
+- **Radius** and **Smoothing** controls under Round Corners in the Path Operations section shape fillets in font units.
+  Smoothing eases a fillet into its lines, from a circular arc at 0% to a curve that starts twice as far from the corner at 100%, while its middle stays on the circle of the radius.
+  Selecting existing fillets shows their radius and smoothing, and a new value reshapes them while keeping their points.
+  A radius of 0 turns a fillet back into a sharp corner.
+  Round Corners in the panel, the canvas menu and the Filter menu uses the same radius and smoothing, or the glyph's usual radius when the field is empty.
+  The Radius field keeps showing the applied radius where short sides made some fillets smaller, and shows Mixed for other selections of different radii.
+  The field beside the Smoothing slider takes a typed percentage and shows Mixed for a selection of different smoothing values.
+  Two fillets on one short side share it, so applying the same radius and smoothing again changes nothing.
+  Fillet ends keep their exact positions instead of rounding to whole units, so small fillets keep the typed smoothing, and Snap to Grid rounds them on request.
+  Where the sides leave too little room, the fields keep the requested radius and smoothing, as in Figma, while the outline uses as much of it as fits.
+- A **Concentric** option under Smoothing rounds the inner and outer corners of a stroke bend around one centre.
+  Radius and Smoothing then describe the inner corner, and the outer corner takes the radius plus the stroke width and the smoothing that keeps both curves starting at the same place across the stroke.
+  Where the two legs of a bend differ in width, the outer corner becomes elliptical around the same centre, and the status line says so.
+- View › Measure › **Corner Radii** (`R`) labels each fillet with its radius and smoothing, and the labels follow live Radius and Smoothing drags.
+  Fillets whose sides leave no room for a larger radius or more smoothing show their label in muted ink.
+  Fillets that share their centre with the fillet across a stroke bend show their label in the selection yellow.
 - The browser demo opens the full Virtua Grotesk designspace, including Regular, Bold, OpenType features, and the source license.
 - The browser renderer can switch from WebGPU to WebGL2 after an edit and preserve the selection and undo history.
   Canvas2D provides a further fallback.

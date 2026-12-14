@@ -1908,9 +1908,12 @@ fn view_menu_commands_update_reference_masters_and_sample_text() {
     assert!(!workspace.view.grid_lines);
     workspace.dispatch(crate::application::command::AppAction::MeasureSizes);
     workspace.dispatch(crate::application::command::AppAction::MeasureSpans);
-    assert!(workspace.view.sizes && workspace.view.spans);
+    workspace.dispatch(crate::application::command::AppAction::MeasureCornerRadii);
+    assert!(workspace.view.sizes && workspace.view.spans && workspace.view.corner_radii);
     workspace.dispatch(crate::application::command::AppAction::MeasureAllOff);
-    assert!(!workspace.view.sizes && !workspace.view.spans);
+    assert!(!workspace.view.sizes && !workspace.view.spans && !workspace.view.corner_radii);
+    workspace.dispatch(crate::application::command::AppAction::MeasureAllOn);
+    assert!(workspace.view.corner_radii);
 
     std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
 }

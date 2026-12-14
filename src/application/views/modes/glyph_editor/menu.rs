@@ -18,7 +18,7 @@ pub(super) const MENU_ITEMS: &[MenuRow] = &[
     },
     MenuRow {
         label: std::borrow::Cow::Borrowed("Round Corners"),
-        action: MenuAction::Op(|s| s.round_corners()),
+        action: MenuAction::RoundCorners,
     },
     MenuRow {
         label: std::borrow::Cow::Borrowed("Reverse Contours"),
@@ -160,6 +160,11 @@ impl EditorWidget {
                 true
             }
             MenuAction::Op(op) => op(&mut this.widget.session),
+            MenuAction::RoundCorners => {
+                this.ctx
+                    .submit_action::<EditorEvent>(EditorEvent::RoundCorners);
+                false
+            }
             MenuAction::ToggleComponentAlignment => {
                 this.ctx
                     .submit_action::<EditorEvent>(EditorEvent::ToggleComponentAlignment);

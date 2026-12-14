@@ -233,6 +233,17 @@ pub(crate) struct InspectorDrafts {
     pub(crate) coord_h_buf: String,
     /// Typed parameters shared by the Transformations fields and Filter menu.
     pub(crate) slant_buf: String,
+    /// A typed corner radius; while empty, the field shows the selected fillets' radius.
+    pub(crate) corner_radius_buf: String,
+    /// The radius Round Corners last applied, which short sides may have reduced at some corners.
+    pub(crate) corner_radius: Option<f64>,
+    /// The Smoothing slider's last value, from 0 for circular fillets to 1.
+    pub(crate) corner_smoothing: f64,
+    /// A typed smoothing percentage; while empty, the field shows the slider's value.
+    pub(crate) corner_smoothing_buf: String,
+    /// Whether Radius and Smoothing set the inner corner of each selected stroke bend and give
+    /// its outer corner a fillet around the same centre.
+    pub(crate) corner_concentric: bool,
     /// Width in font units for expanding selected contours into strokes.
     pub(crate) stroke_buf: String,
     pub(crate) offset_buf: String,

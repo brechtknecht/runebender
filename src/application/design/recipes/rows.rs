@@ -38,6 +38,7 @@ use std::sync::Arc;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
+use xilem::core::one_of::Either;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::style::Style;
 use xilem::view::FlexExt as _;
@@ -158,11 +159,24 @@ pub(crate) struct SliderDrag {
     pub(crate) on_end: Switch,
 }
 
+/// An editable readout that replaces a slider's fixed numeric text.
+///
+/// The caller keeps the typed text between edits and parses it when the person presses Enter.
+pub(crate) struct SliderEntry {
+    pub(crate) text: String,
+    /// Shown while the text is empty, such as Mixed for a selection of different values.
+    pub(crate) placeholder: &'static str,
+    pub(crate) on_edit: Typed,
+    pub(crate) on_enter: Typed,
+}
+
 /// Optional settings for a slider.
 #[derive(Default)]
 pub(crate) struct SliderOptions {
     pub(crate) step: Option<f64>,
     pub(crate) readout: Option<String>,
+    /// A field in the readout column, for typing an exact value.
+    pub(crate) entry: Option<SliderEntry>,
     pub(crate) drag: Option<SliderDrag>,
     pub(crate) accessibility_name: Option<String>,
     pub(crate) axis_position: Option<AxisPosition>,
@@ -1359,6 +1373,7 @@ fn slider(
     let SliderOptions {
         step,
         readout,
+        entry,
         drag,
         accessibility_name,
         axis_position,
@@ -1402,10 +1417,24 @@ fn slider(
                     Dim::Auto,
                 ))
                 .flex(1.0),
-            sized_box(
-                panel_value(pal, readout.unwrap_or_else(|| format!("{value:.2}")))
-                    .prop(masonry::properties::LineBreaking::Clip),
-            )
+            sized_box(match entry {
+                Some(SliderEntry {
+                    text,
+                    placeholder,
+                    on_edit,
+                    on_enter,
+                }) => Either::A(super::field_bare(
+                    pal,
+                    placeholder,
+                    text,
+                    move |app, text| on_edit(app, text),
+                    move |app, text| on_enter(app, text),
+                )),
+                None => Either::B(
+                    panel_value(pal, readout.unwrap_or_else(|| format!("{value:.2}")))
+                        .prop(masonry::properties::LineBreaking::Clip),
+                ),
+            })
             .dims(Dimensions::new(
                 Dim::Fixed(Length::px(readout_width)),
                 Dim::Auto,

@@ -498,6 +498,7 @@ pub(crate) fn command_allowed(action: crate::application::command::AppAction) ->
             | A::MeasureSizes
             | A::MeasureSpans
             | A::MeasureSideBearings
+            | A::MeasureCornerRadii
             | A::MeasurePopcount
             | A::MeasureAllOn
             | A::MeasureAllOff

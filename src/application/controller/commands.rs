@@ -1052,6 +1052,177 @@ impl Workspace {
         self.apply_op(|session| session.roughen(segment, horizontal, vertical, seed));
     }
 
+    /// Round the selected corners with the Radius field's value and the Smoothing slider.
+    ///
+    /// Without a radius in the field, the corners take the median radius of the glyph's
+    /// fillets. Selected fillets take the new shape too. With Concentric on, the values set the
+    /// inner corner of each selected stroke bend and its outer corner shares the inner centre.
+    pub(crate) fn command_round_corners(&mut self) {
+        let Some(radius) = self
+            .corner_radius_value()
+            .or_else(|| self.session.inferred_fillet_radius())
+        else {
+            return;
+        };
+        self.round_corners_to_shape(radius);
+    }
+
+    /// Apply the typed corner radius to the selection, then let the field show the result.
+    pub(crate) fn command_round_corners_to_radius(&mut self) {
+        if let Ok(radius) = self.inspector.corner_radius_buf.trim().parse::<f64>()
+            && radius.is_finite()
+            && radius >= 0.0
+        {
+            self.round_corners_to_shape(radius);
+        }
+    }
+
+    fn round_corners_to_shape(&mut self, radius: f64) {
+        let smoothing = self.corner_smoothing_value();
+        self.inspector.corner_radius = Some(radius);
+        self.inspector.corner_smoothing = smoothing;
+        self.inspector.corner_radius_buf.clear();
+        self.inspector.corner_smoothing_buf.clear();
+        let concentric = self.inspector.corner_concentric;
+        let mut mismatched = None;
+        self.apply_op(|session| {
+            mismatched = session.round_corners_to_shape(radius, smoothing, concentric);
+            mismatched.is_some()
+        });
+        self.report_mismatched_bends(mismatched);
+    }
+
+    /// Store the Smoothing slider's value and ease the selected fillets to it.
+    ///
+    /// A pointer drag previews each value and leaves one undo step when it ends.
+    pub(crate) fn slide_corner_smoothing(&mut self, smoothing: f64, drag: bool) {
+        self.inspector.corner_smoothing = smoothing;
+        self.inspector.corner_smoothing_buf.clear();
+        let concentric = self.inspector.corner_concentric;
+        let mismatched = if drag {
+            Arc::make_mut(&mut self.session).smooth_corners(smoothing, true, concentric)
+        } else {
+            let mut mismatched = None;
+            self.apply_op(|session| {
+                mismatched = session.smooth_corners(smoothing, false, concentric);
+                mismatched.is_some()
+            });
+            mismatched
+        };
+        self.report_mismatched_bends(mismatched);
+    }
+
+    /// Say in the status line when concentric rounding made outer corners elliptical.
+    fn report_mismatched_bends(&mut self, mismatched: Option<usize>) {
+        match mismatched {
+            Some(1) => {
+                self.note = "One stroke bend has legs of different widths, \
+                    so its outer corner is elliptical around the shared centre"
+                    .into();
+            }
+            Some(count) if count > 1 => {
+                self.note = format!(
+                    "{count} stroke bends have legs of different widths, \
+                    so their outer corners are elliptical around the shared centres"
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// The selected fillets that Radius and Smoothing describe: with Concentric on, all but the
+    /// outer corner of each selected stroke bend.
+    fn corner_fillet_shapes(&self) -> Vec<runebender::font::FilletShape> {
+        if self.inspector.corner_concentric {
+            self.session.selected_concentric_fillet_shapes()
+        } else {
+            self.session.selected_fillet_shapes()
+        }
+    }
+
+    /// Apply a typed smoothing percentage, such as `40` or `40%`, then show the slider's value.
+    pub(crate) fn command_corner_smoothing_entry(&mut self) {
+        let typed = std::mem::take(&mut self.inspector.corner_smoothing_buf);
+        if let Some(smoothing) = typed_smoothing(&typed) {
+            self.slide_corner_smoothing(smoothing, false);
+        }
+    }
+
+    /// Close a Smoothing slider drag, or discard it when the drag was cancelled.
+    pub(crate) fn finish_corner_smoothing_slider(&mut self, cancelled: bool) {
+        let session = Arc::make_mut(&mut self.session);
+        if cancelled {
+            session.cancel_corner_smoothing_drag();
+            return;
+        }
+        session.end_corner_smoothing_drag();
+        if session.pending_canonical.is_some() {
+            self.refresh_open_glyph();
+        }
+    }
+
+    /// The radius the Radius field shows.
+    ///
+    /// That is the typed value, or else the radius Round Corners last applied while every
+    /// selected fillet has it or was held below it by its sides, as in Figma. Otherwise it is
+    /// the radius the selected fillets share. With Concentric on, the selected fillets are those
+    /// of [`Self::corner_fillet_shapes`].
+    pub(crate) fn corner_radius_value(&self) -> Option<f64> {
+        let typed = self.inspector.corner_radius_buf.trim();
+        if !typed.is_empty() {
+            return typed
+                .parse::<f64>()
+                .ok()
+                .filter(|radius| radius.is_finite() && *radius >= 0.0);
+        }
+        let shapes = self.corner_fillet_shapes();
+        if shapes.is_empty() {
+            return None;
+        }
+        if let Some(applied) = self.inspector.corner_radius
+            && shapes.iter().all(|shape| {
+                (shape.radius - applied).abs() <= 0.5 || (shape.limited && shape.radius < applied)
+            })
+        {
+            return Some(applied);
+        }
+        runebender::font::FilletShape::shared(&shapes).map(|shape| shape.radius)
+    }
+
+    /// Whether the selected fillets have different radii that the Radius field cannot name.
+    pub(crate) fn corner_radius_mixed(&self) -> bool {
+        self.corner_radius_value().is_none() && !self.corner_fillet_shapes().is_empty()
+    }
+
+    /// The smoothing the slider shows.
+    ///
+    /// A typed percentage that has not been applied yet comes first. Then the stored value
+    /// shows while every selected fillet has it, within the tolerance of its snapped endpoints,
+    /// or was held below it by its sides, as in Figma. Otherwise the selected fillets' shared
+    /// value shows, and the stored value for a selection of different values.
+    pub(crate) fn corner_smoothing_value(&self) -> f64 {
+        if let Some(typed) = typed_smoothing(&self.inspector.corner_smoothing_buf) {
+            return typed;
+        }
+        let stored = self.inspector.corner_smoothing;
+        let shapes = self.corner_fillet_shapes();
+        if fillets_allow_smoothing(&shapes, stored) {
+            return stored;
+        }
+        match shared_fillet_smoothing(&shapes) {
+            Some(Some(shape)) => shape.smoothing,
+            _ => stored,
+        }
+    }
+
+    /// Whether the selected fillets have different smoothing values that no stored value
+    /// explains.
+    pub(crate) fn corner_smoothing_mixed(&self) -> bool {
+        let shapes = self.corner_fillet_shapes();
+        !fillets_allow_smoothing(&shapes, self.inspector.corner_smoothing)
+            && shared_fillet_smoothing(&shapes).is_none()
+    }
+
     pub(crate) fn command_filter_slant(&mut self) {
         if let Ok(degrees) = self.inspector.slant_buf.trim().parse::<f64>()
             && degrees != 0.0
@@ -1192,7 +1363,7 @@ impl Workspace {
             A::HyperToCubic => self.apply_op(|s| s.hyper_to_cubic()),
             A::QuadsToCubics => self.apply_op(|s| s.quads_to_cubics()),
             A::CubicsToQuads => self.apply_op(|s| s.cubics_to_quads()),
-            A::RoundCorners => self.apply_op(|s| s.round_corners()),
+            A::RoundCorners => self.command_round_corners(),
             A::Harmonize => self.apply_op(|s| s.harmonize()),
             A::Balance => self.apply_op(|s| s.balance()),
             A::Optimize => self.apply_op(|s| s.optimize()),
@@ -1270,6 +1441,7 @@ impl Workspace {
             A::GridDots => self.view.grid_lines = false,
             A::GridLines => self.view.grid_lines = true,
             A::MeasureSideBearings => self.view.bearings = !self.view.bearings,
+            A::MeasureCornerRadii => self.view.corner_radii = !self.view.corner_radii,
             A::MeasurePopcount => self.view.popcount = !self.view.popcount,
             A::MeasureAllOn => {
                 self.view.colorize = true;
@@ -1278,6 +1450,7 @@ impl Workspace {
                 self.view.sizes = true;
                 self.view.spans = true;
                 self.view.bearings = true;
+                self.view.corner_radii = true;
             }
             A::MeasureAllOff => {
                 self.view.colorize = false;
@@ -1286,6 +1459,7 @@ impl Workspace {
                 self.view.sizes = false;
                 self.view.spans = false;
                 self.view.bearings = false;
+                self.view.corner_radii = false;
             }
             A::GenerateMissing => match self.selected_coverage_filter() {
                 Some(set) => self.generate_missing(set, None),
@@ -2712,4 +2886,43 @@ impl Workspace {
     pub(crate) fn copy_selected_glyphs_as_text(&mut self) {
         self.note = "Clipboard is not available in this demo".into();
     }
+}
+
+/// The fillet whose smoothing every one of `shapes` shares within their snapping tolerances.
+///
+/// The inner `None` means no fillet is selected; the outer `None` means the values differ.
+fn shared_fillet_smoothing(
+    shapes: &[runebender::font::FilletShape],
+) -> Option<Option<runebender::font::FilletShape>> {
+    let Some(first) = shapes.first() else {
+        return Some(None);
+    };
+    shapes
+        .iter()
+        .all(|shape| {
+            (shape.smoothing - first.smoothing).abs()
+                <= shape.smoothing_tolerance + first.smoothing_tolerance + 1e-9
+        })
+        .then_some(Some(*first))
+}
+
+/// A typed smoothing percentage, such as `40` or `40%`, as a fraction from 0 to 1.
+fn typed_smoothing(typed: &str) -> Option<f64> {
+    typed
+        .trim()
+        .trim_end_matches('%')
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|percent| percent.is_finite())
+        .map(|percent| (percent / 100.0).clamp(0.0, 1.0))
+}
+
+/// Whether every one of `shapes` has `smoothing`, within its snapping tolerance, or was held
+/// below it by its sides.
+fn fillets_allow_smoothing(shapes: &[runebender::font::FilletShape], smoothing: f64) -> bool {
+    shapes.iter().all(|shape| {
+        (shape.smoothing - smoothing).abs() <= shape.smoothing_tolerance + 1e-9
+            || (shape.limited && shape.smoothing < smoothing)
+    })
 }

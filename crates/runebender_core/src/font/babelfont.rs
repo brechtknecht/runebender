@@ -26,6 +26,7 @@ mod tests;
 mod ufo_projection;
 mod views;
 
+pub use handle_cleanup::{ConcentricRounding, FilletAnnotation, FilletShape};
 pub use views::{AnchorView, ComponentView, ContourView, LayerShapeView, LayerView, PointView};
 
 use ufo_projection::affine;

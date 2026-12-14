@@ -90,7 +90,7 @@ The panel check flags view code that converts labels to uppercase.
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
 | `Disclosure` | Named toggle with an optional semantic marker | A result with metadata and related actions |
-| `Slider` | Caption, slider, and right-aligned numeric readout in a fixed column | A value on a range, with optional grouped pointer undo |
+| `Slider` | Caption, slider, and right-aligned numeric readout in a fixed column, or a field there for typing an exact value | A value on a range, with optional grouped pointer undo |
 
 Use `Row::meta` and `Row::body_text` for neutral copy, or set a `Tone` on `Meta` or `Prose` for semantic feedback.
 Use `Row::enabled` to keep a control in place while its action is unavailable.
@@ -443,7 +443,7 @@ Most of them exist for captures, but each one also applies to a window unless it
 | `RUNEBENDER_EXPORT=1` | Open the native Export Font inspector. |
 | `RUNEBENDER_RAIL=<ai\|chat\|scripts\|shapes>` | Open this tool pane. |
 | `RUNEBENDER_TOOL=<interpolation\|hand\|metaball\|measure\|label\|text\|sketch\|shapes>` | Start with this tool instead of the selection tool. |
-| `RUNEBENDER_VIEW=<option,...>` | Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`. |
+| `RUNEBENDER_VIEW=<option,...>` | Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `corner_radii`, `popcount`, `components`. |
 | `RUNEBENDER_THICKNESS_REFERENCE=<units>` | Override the master reference width in font units for both heatmaps. |
 | `RUNEBENDER_COMPONENT=<n>` | Open the open glyph's component at index `n` in place, inside its composite. |
 | `RUNEBENDER_AXIS=wght=500,wdth=80` | Set the design-space location. |

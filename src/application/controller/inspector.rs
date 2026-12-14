@@ -207,6 +207,9 @@ impl Workspace {
     /// Refill the Coordinates fields from the selection.
     pub(crate) fn refresh_coord_bufs(&mut self) {
         self.inspector.anchor_name_draft = None;
+        // Typed corner values belong to the selection they were typed for.
+        self.inspector.corner_radius_buf.clear();
+        self.inspector.corner_smoothing_buf.clear();
         self.show_coord_bounds(self.session.selection_bounds());
     }
 

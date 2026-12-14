@@ -129,7 +129,7 @@ pub(crate) const VARIABLES: &[Variable] = &[
     variable(
         "RUNEBENDER_VIEW",
         "<option,...>",
-        "Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`.",
+        "Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `corner_radii`, `popcount`, `components`.",
     ),
     variable(
         "RUNEBENDER_THICKNESS_REFERENCE",
@@ -791,6 +791,7 @@ fn view_options(spec: Option<&str>) -> ViewOptions {
             "handles" => view.handles = true,
             "segments" => view.segments = true,
             "bearings" => view.bearings = true,
+            "corner_radii" => view.corner_radii = true,
             "popcount" => view.popcount = true,
             "components" => view.components = true,
             _ => {}

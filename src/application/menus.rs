@@ -141,6 +141,7 @@ impl Entry {
             | A::MeasureSizes
             | A::MeasureSpans
             | A::MeasureSideBearings
+            | A::MeasureCornerRadii
             | A::MeasurePopcount
             | A::MeasureAllOn
             | A::MeasureAllOff => Some("Measure"),
@@ -310,6 +311,7 @@ impl Entry {
             | A::MeasureSizes
             | A::MeasureSpans
             | A::MeasureSideBearings
+            | A::MeasureCornerRadii
             | A::MeasurePopcount
             | A::MeasureAllOn
             | A::MeasureAllOff
@@ -344,6 +346,7 @@ impl Entry {
             A::MeasureSizes => workspace.map(|app| app.view.sizes),
             A::MeasureSpans => workspace.map(|app| app.view.spans),
             A::MeasureSideBearings => workspace.map(|app| app.view.bearings),
+            A::MeasureCornerRadii => workspace.map(|app| app.view.corner_radii),
             A::MeasurePopcount => workspace.map(|app| app.view.popcount),
             A::Tool(tool) => workspace.map(|app| app.tool == tool),
             _ => None,
@@ -468,6 +471,7 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("View", "Segment Sizes", None, A::MeasureSizes),
         item("View", "Stems & Counters", None, A::MeasureSpans),
         item("View", "Side Bearings", None, A::MeasureSideBearings),
+        item("View", "Corner Radii", Some("R"), A::MeasureCornerRadii),
         item("View", "Popcount Sums", None, A::MeasurePopcount),
         item("View", "All On", None, A::MeasureAllOn),
         item("View", "All Off", None, A::MeasureAllOff),
@@ -635,6 +639,7 @@ mod tests {
             ("y", Modifiers::empty(), AppAction::AcceptReviewProposal),
             ("n", Modifiers::empty(), AppAction::RejectReviewProposal),
             ("N", Modifiers::SHIFT, AppAction::NextReviewProposal),
+            ("r", Modifiers::empty(), AppAction::MeasureCornerRadii),
         ] {
             assert_eq!(
                 action_for_key(&Key::Character(key.into()), modifiers),
