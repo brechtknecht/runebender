@@ -230,6 +230,16 @@ Local AI models, training tools, and their runtimes are separate installations.
 It does not provide a Developer ID identity, notarization, or a public distribution build accepted by Gatekeeper.
 Do not publish it as the normal macOS download.
 
+To install a modified build beside the official app, give it its own name and bundle identifier:
+
+```sh
+python3 scripts/release/package_macos.py --unsigned --without-updates \
+  --app-name "Runebender Fork" --bundle-identifier org.example.RunebenderFork
+```
+
+macOS treats apps with one bundle identifier as the same application, so a modified build under the official identifier would replace the official app or share its document associations.
+A separate name or identifier requires `--without-updates`, because the update feed delivers the official app.
+
 To package another architecture, first install its Rust target and pass it explicitly:
 
 ```sh
