@@ -15,7 +15,7 @@ const FILLET_MATCH_TOLERANCE: f64 = 0.5;
 impl EditorWidget {
     /// Label every fillet beside its middle, on the side of the corner it rounds.
     ///
-    /// The labels use the measurement tag recipe: the selected content ink where the fillet
+    /// The labels use the measurement tag recipe: the fill of selected points where the fillet
     /// shares its centre with its partner across a stroke bend, muted where it fills all the
     /// space its sides allow, so a larger radius or smoothing could not take effect, and the
     /// full text color otherwise.
@@ -48,8 +48,10 @@ impl EditorWidget {
                 .map_or(Vec2::new(0.0, -1.0), Vec2::normalize);
             let bounds = self.measure_tag_bounds(Point::ZERO, &text, Anchor::Middle);
             let center = label_center(at, outward, bounds.size(), FILLET_LABEL_GAP);
+            // Selected content ink is a neutral in some themes, while the fill of selected points
+            // is the canvas highlight in every theme.
             let ink = if concentric {
-                pal.selected_content_ink()
+                pal.role("pointSelected")
             } else if shape.limited {
                 pal.text_muted
             } else {

@@ -24,7 +24,7 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
   Where the two legs of a bend differ in width, the outer corner becomes elliptical around the same centre, and the status line says so.
 - View › Measure › **Corner Radii** (`R`) labels each fillet with its radius and smoothing, and the labels follow live Radius and Smoothing drags.
   Fillets whose sides leave no room for a larger radius or more smoothing show their label in muted ink.
-  Fillets that share their centre with the fillet across a stroke bend show their label in the selection yellow.
+  Fillets that share their centre with the fillet across a stroke bend show their label in the highlight color of selected points.
 - The browser demo opens the full Virtua Grotesk designspace, including Regular, Bold, OpenType features, and the source license.
 - The browser renderer can switch from WebGPU to WebGL2 after an edit and preserve the selection and undo history.
   Canvas2D provides a further fallback.
