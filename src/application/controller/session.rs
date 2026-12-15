@@ -156,6 +156,8 @@ pub(crate) struct Session {
     active_component_drag: Option<CanonicalComponentDrag>,
     active_metric_drag: Option<CanonicalGesture>,
     active_metaball_drag: Option<CanonicalGesture>,
+    /// A Smoothing slider drag, restaged from `canonical_base` at each pointer update.
+    active_corner_drag: Option<CornerSmoothingDrag>,
     pub metrics: Metrics,
     pub selection: HashSet<PointId>,
     pub viewport: ViewPort,
@@ -205,6 +207,23 @@ struct CanonicalGesture {
     changed: bool,
 }
 
+/// The selected stroke bends that concentric rounding could not give circular fillets around one
+/// centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BendCounts {
+    /// Bends whose legs differ in width, so that the outer fillet is elliptical.
+    pub(crate) mismatched: usize,
+    /// Bends whose outer sides are too short for any concentric fillet.
+    pub(crate) tight: usize,
+}
+
+/// A Smoothing slider drag and the points it reshapes.
+#[derive(Clone)]
+struct CornerSmoothingDrag {
+    gesture: CanonicalGesture,
+    selection: Vec<PointId>,
+}
+
 #[derive(Clone)]
 struct CanonicalComponentDrag {
     gesture: CanonicalGesture,
@@ -252,6 +271,7 @@ impl Session {
             active_component_drag: None,
             active_metric_drag: None,
             active_metaball_drag: None,
+            active_corner_drag: None,
             metaballs: metaballs::MetaballSelection::default(),
             label: label::LabelState::default(),
             neural: false,
@@ -319,6 +339,7 @@ impl Session {
             active_component_drag: None,
             active_metric_drag: None,
             active_metaball_drag: None,
+            active_corner_drag: None,
             metaballs: metaballs::MetaballSelection::default(),
             label: label::LabelState::default(),
             neural: project.is_neural(),
@@ -653,6 +674,11 @@ impl Session {
                 self.active_metaball_drag
                     .as_ref()
                     .map(|drag| &drag.transaction)
+            })
+            .or_else(|| {
+                self.active_corner_drag
+                    .as_ref()
+                    .map(|drag| &drag.gesture.transaction)
             })
             .or(self.pending_canonical.as_ref())
             .or(self.canonical_base.as_ref())
@@ -1103,6 +1129,7 @@ impl Session {
         self.active_component_drag = None;
         self.active_metric_drag = None;
         self.active_metaball_drag = None;
+        self.active_corner_drag = None;
         self.active_contour = self.active_contour.filter(|active| {
             self.current_layer()
                 .is_some_and(|layer| layer.contours().any(|contour| contour.id() == *active))
@@ -2177,19 +2204,134 @@ impl Session {
         changed
     }
 
-    /// Round the selected corner points (fillet).
-    pub(crate) fn round_corners(&mut self) -> bool {
+    /// Give the selected corners and fillets fillets of `radius` units that ease into their
+    /// lines by `smoothing`.
+    /// A radius of zero turns selected fillets back into sharp corners.
+    ///
+    /// With `concentric`, the values set the inner corner of each selected stroke bend and its
+    /// outer corner takes a fillet around the same centre. Returns the selected bends that could
+    /// not take circular fillets around one centre, or `None` when nothing changed.
+    pub(crate) fn round_corners_to_shape(
+        &mut self,
+        radius: f64,
+        smoothing: f64,
+        concentric: bool,
+    ) -> Option<BendCounts> {
         let selection = self.selected_point_ids();
-        let Some(mut transaction) = self.canonical_base.clone() else {
-            return false;
-        };
-        let Ok(Some(next)) = transaction.draft_mut().round_selected_corners(&selection) else {
-            return false;
+        let mut transaction = self.canonical_base.clone()?;
+        let Ok(Some((next, mismatched))) = edit_fillets(
+            transaction.draft_mut(),
+            &selection,
+            Some(radius),
+            smoothing,
+            concentric,
+        ) else {
+            return None;
         };
         self.selection = next.into_iter().collect();
         self.pending_canonical = Some(transaction);
         self.pending_canonical_label = Some("round corners");
-        true
+        Some(mismatched)
+    }
+
+    /// The shapes of the selected fillets, which differ where short sides limited a radius.
+    pub(crate) fn selected_fillet_shapes(&self) -> Vec<runebender::font::FilletShape> {
+        let selection = self.selected_point_ids();
+        self.current_transaction()
+            .map(|transaction| transaction.draft().selected_fillet_shapes(&selection))
+            .unwrap_or_default()
+    }
+
+    /// The shapes of the selected fillets that concentric rounding sets directly: all but the
+    /// outer corner of each selected stroke bend.
+    pub(crate) fn selected_concentric_fillet_shapes(&self) -> Vec<runebender::font::FilletShape> {
+        let selection = self.selected_point_ids();
+        self.current_transaction()
+            .map(|transaction| {
+                transaction
+                    .draft()
+                    .selected_concentric_fillet_shapes(&selection)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Every fillet in the layer with the point where its curve passes its middle and whether
+    /// it is concentric with its partner across a stroke bend.
+    ///
+    /// The live drag preview is measured while one is open, so the Corner Radii labels follow it.
+    pub(crate) fn fillet_annotations(&self) -> Vec<runebender::font::FilletAnnotation> {
+        self.current_transaction()
+            .map(|transaction| transaction.draft().fillet_annotations())
+            .unwrap_or_default()
+    }
+
+    /// The median radius of the glyph's fillets, for rounding without a typed radius.
+    pub(crate) fn inferred_fillet_radius(&self) -> Option<f64> {
+        Some(self.current_transaction()?.draft().inferred_fillet_radius())
+    }
+
+    /// Ease the selected fillets into their lines by `smoothing`, keeping each radius.
+    ///
+    /// With `concentric`, each outer fillet of a selected stroke bend follows its inner fillet
+    /// as in [`Self::round_corners_to_shape`], which also describes the result.
+    /// A pointer drag restages the edit from the unedited layer at each update, so the whole
+    /// drag becomes one undo step when [`Self::end_corner_smoothing_drag`] closes it.
+    pub(crate) fn smooth_corners(
+        &mut self,
+        smoothing: f64,
+        drag: bool,
+        concentric: bool,
+    ) -> Option<BendCounts> {
+        if !drag {
+            let selection = self.selected_point_ids();
+            let mut mismatched = BendCounts::default();
+            let changed = self.stage_canonical_edit("corner smoothing", |draft| {
+                edit_fillets(draft, &selection, None, smoothing, concentric)
+                    .map(|edit| edit.inspect(|(_, count)| mismatched = *count).is_some())
+            });
+            return changed.then_some(mismatched);
+        }
+        let mut transaction = self.canonical_base.clone()?;
+        let selection = match &self.active_corner_drag {
+            Some(drag) => drag.selection.clone(),
+            None => self.selected_point_ids(),
+        };
+        let Ok(next) = edit_fillets(
+            transaction.draft_mut(),
+            &selection,
+            None,
+            smoothing,
+            concentric,
+        ) else {
+            return None;
+        };
+        let mismatched = next.as_ref().map(|(_, count)| *count);
+        let changed = next.is_some();
+        self.active_corner_drag = Some(CornerSmoothingDrag {
+            gesture: CanonicalGesture {
+                transaction,
+                changed,
+            },
+            selection,
+        });
+        self.in_drag = true;
+        mismatched
+    }
+
+    /// Close a Smoothing slider drag and hand its edit to the workspace.
+    pub(crate) fn end_corner_smoothing_drag(&mut self) {
+        if let Some(drag) = self.active_corner_drag.take()
+            && drag.gesture.changed
+        {
+            self.pending_canonical = Some(drag.gesture.transaction);
+            self.pending_canonical_label = Some("corner smoothing");
+        }
+        self.in_drag = false;
+    }
+
+    pub(crate) fn cancel_corner_smoothing_drag(&mut self) {
+        self.active_corner_drag = None;
+        self.in_drag = false;
     }
 
     pub(crate) fn harmonize(&mut self) -> bool {
@@ -2832,6 +2974,45 @@ pub(crate) fn moves_anchors(label: &str) -> bool {
         label,
         "add anchor" | "anchor drag" | "nudge anchors" | "delete anchor"
     )
+}
+
+/// Round the selected corners to `radius`, or only ease the selected fillets without one, either
+/// one corner at a time or with each selected stroke bend's corners around one centre.
+///
+/// On a change, returns the next selection and the selected bends that concentric rounding could
+/// not give circular fillets around one centre.
+fn edit_fillets(
+    draft: &mut runebender::font::LayerEditDraft,
+    selection: &[PointId],
+    radius: Option<f64>,
+    smoothing: f64,
+    concentric: bool,
+) -> Result<Option<(Vec<PointId>, BendCounts)>, runebender::font::DocumentEditError> {
+    let concentric_result = |rounding: Option<runebender::font::ConcentricRounding>| {
+        rounding.map(|rounding| {
+            (
+                rounding.selection,
+                BendCounts {
+                    mismatched: rounding.mismatched_pairs,
+                    tight: rounding.tight_pairs,
+                },
+            )
+        })
+    };
+    Ok(match (radius, concentric) {
+        (Some(radius), false) => draft
+            .round_selected_corners_to_radius(selection, radius, smoothing)?
+            .map(|next| (next, BendCounts::default())),
+        (None, false) => draft
+            .smooth_selected_fillets(selection, smoothing)?
+            .map(|next| (next, BendCounts::default())),
+        (Some(radius), true) => concentric_result(
+            draft.round_selected_corners_concentric(selection, radius, smoothing)?,
+        ),
+        (None, true) => {
+            concentric_result(draft.smooth_selected_fillets_concentric(selection, smoothing)?)
+        }
+    })
 }
 
 /// Each component's translation in a layer, by stable identity.

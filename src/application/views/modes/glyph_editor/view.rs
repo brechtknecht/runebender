@@ -118,7 +118,13 @@ pub(crate) use crate::application::command::choices::ViewOptions;
 impl ViewOptions {
     /// Whether anything in the measure group is on.
     pub(crate) fn measures(self) -> bool {
-        self.colorize || self.handles || self.segments || self.sizes || self.spans || self.bearings
+        self.colorize
+            || self.handles
+            || self.segments
+            || self.sizes
+            || self.spans
+            || self.bearings
+            || self.corner_radii
     }
 
     /// A length, spelled the way the options ask for.

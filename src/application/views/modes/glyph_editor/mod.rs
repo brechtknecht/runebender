@@ -8,6 +8,7 @@
 //! Each sibling file holds one concern, such as painting, pointer handling or the Xilem view.
 
 mod ai_shapes;
+mod corner_radii;
 mod geometry;
 mod interpolation;
 mod keyboard;
@@ -106,6 +107,8 @@ pub(crate) enum EditorEvent {
     Selection,
     /// Change manual placement for the component selected by the context click.
     ToggleComponentAlignment,
+    /// Round the selected corners with the inspector's corner radius and smoothing.
+    RoundCorners,
     /// A composed sort was activated: open that glyph without losing the line,
     /// and keep the tool that established the interaction.
     EditGlyph {

@@ -1052,6 +1052,226 @@ impl Workspace {
         self.apply_op(|session| session.roughen(segment, horizontal, vertical, seed));
     }
 
+    /// Round the selected corners with the Radius field's value and the Smoothing slider.
+    ///
+    /// Without a radius in the field, the corners take the median radius of the glyph's
+    /// fillets. Selected fillets take the new shape too. With Concentric on, the values set the
+    /// inner corner of each selected stroke bend and its outer corner shares the inner centre.
+    pub(crate) fn command_round_corners(&mut self) {
+        let Some(radius) = self
+            .corner_radius_value()
+            .or_else(|| self.session.inferred_fillet_radius())
+        else {
+            return;
+        };
+        self.round_corners_to_shape(radius);
+    }
+
+    /// Apply the typed corner radius to the selection, then let the field show the result.
+    pub(crate) fn command_round_corners_to_radius(&mut self) {
+        if let Ok(radius) = self.inspector.corner_radius_buf.trim().parse::<f64>()
+            && radius.is_finite()
+            && radius >= 0.0
+        {
+            self.round_corners_to_shape(radius);
+        }
+    }
+
+    fn round_corners_to_shape(&mut self, radius: f64) {
+        self.round_corners_with(radius, self.corner_smoothing_value());
+    }
+
+    fn round_corners_with(&mut self, radius: f64, smoothing: f64) {
+        self.inspector.corner_radius = Some(radius);
+        self.inspector.corner_smoothing = smoothing;
+        self.inspector.corner_radius_buf.clear();
+        self.inspector.corner_smoothing_buf.clear();
+        let concentric = self.inspector.corner_concentric;
+        let mut mismatched = None;
+        self.apply_op(|session| {
+            mismatched = session.round_corners_to_shape(radius, smoothing, concentric);
+            mismatched.is_some()
+        });
+        self.report_mismatched_bends(mismatched);
+    }
+
+    /// Switch Concentric on or off and round the selected fillets again right away.
+    ///
+    /// The fillets keep the radius the Radius field showed before the switch, or else the one it
+    /// shows after it, so that switching Concentric on moves each outer fillet around its inner
+    /// fillet's centre. Sharp corners stay sharp, and a selection whose fillets share no radius
+    /// stays as it is.
+    pub(crate) fn set_corner_concentric(&mut self, concentric: bool) {
+        if self.inspector.corner_concentric == concentric {
+            return;
+        }
+        let shown = self.corner_radius_value();
+        self.inspector.corner_concentric = concentric;
+        if self.session.selected_fillet_shapes().is_empty() {
+            return;
+        }
+        if let Some(radius) = shown.or_else(|| self.corner_radius_value()) {
+            self.round_corners_to_shape(radius);
+        }
+    }
+
+    /// Store the Smoothing slider's value and ease the selected fillets to it.
+    ///
+    /// A pointer drag previews each value and leaves one undo step when it ends.
+    pub(crate) fn slide_corner_smoothing(&mut self, smoothing: f64, drag: bool) {
+        self.inspector.corner_smoothing = smoothing;
+        self.inspector.corner_smoothing_buf.clear();
+        let concentric = self.inspector.corner_concentric;
+        let mismatched = if drag {
+            Arc::make_mut(&mut self.session).smooth_corners(smoothing, true, concentric)
+        } else {
+            let mut mismatched = None;
+            self.apply_op(|session| {
+                mismatched = session.smooth_corners(smoothing, false, concentric);
+                mismatched.is_some()
+            });
+            mismatched
+        };
+        self.report_mismatched_bends(mismatched);
+    }
+
+    /// Say in the status line when concentric rounding could not give a bend circular fillets
+    /// around one centre.
+    fn report_mismatched_bends(&mut self, bends: Option<session::BendCounts>) {
+        let Some(bends) = bends else {
+            return;
+        };
+        match bends.tight {
+            0 => {}
+            1 => {
+                self.note = "One stroke bend is too tight for concentric corners,                     so its inner corner stays sharp and its outer corner is as round as fits"
+                    .into();
+                return;
+            }
+            count => {
+                self.note = format!(
+                    "{count} stroke bends are too tight for concentric corners,                     so their inner corners stay sharp and their outer corners are as round as fits"
+                );
+                return;
+            }
+        }
+        match Some(bends.mismatched) {
+            Some(1) => {
+                self.note = "One stroke bend has legs of different widths, \
+                    so its outer corner is elliptical around the shared centre"
+                    .into();
+            }
+            Some(count) if count > 1 => {
+                self.note = format!(
+                    "{count} stroke bends have legs of different widths, \
+                    so their outer corners are elliptical around the shared centres"
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// The selected fillets that Radius and Smoothing describe: with Concentric on, all but the
+    /// outer corner of each selected stroke bend.
+    fn corner_fillet_shapes(&self) -> Vec<runebender::font::FilletShape> {
+        if self.inspector.corner_concentric {
+            self.session.selected_concentric_fillet_shapes()
+        } else {
+            self.session.selected_fillet_shapes()
+        }
+    }
+
+    /// Apply a typed smoothing percentage, such as `40` or `40%`, then show the slider's value.
+    ///
+    /// Enter rounds the selection as it does in the Radius field: with a radius in that field,
+    /// sharp corners become fillets too and every selected fillet is computed again. Without
+    /// one, the selected fillets keep their radii and only ease to the new smoothing.
+    pub(crate) fn command_corner_smoothing_entry(&mut self) {
+        let typed = std::mem::take(&mut self.inspector.corner_smoothing_buf);
+        let Some(smoothing) = typed_smoothing(&typed) else {
+            return;
+        };
+        match self.corner_radius_value() {
+            Some(radius) => self.round_corners_with(radius, smoothing),
+            None => self.slide_corner_smoothing(smoothing, false),
+        }
+    }
+
+    /// Close a Smoothing slider drag, or discard it when the drag was cancelled.
+    pub(crate) fn finish_corner_smoothing_slider(&mut self, cancelled: bool) {
+        let session = Arc::make_mut(&mut self.session);
+        if cancelled {
+            session.cancel_corner_smoothing_drag();
+            return;
+        }
+        session.end_corner_smoothing_drag();
+        if session.pending_canonical.is_some() {
+            self.refresh_open_glyph();
+        }
+    }
+
+    /// The radius the Radius field shows.
+    ///
+    /// That is the typed value, or else the radius Round Corners last applied while every
+    /// selected fillet has it or was held below it by its sides, as in Figma. Otherwise it is
+    /// the radius the selected fillets share. With Concentric on, the selected fillets are those
+    /// of [`Self::corner_fillet_shapes`].
+    pub(crate) fn corner_radius_value(&self) -> Option<f64> {
+        let typed = self.inspector.corner_radius_buf.trim();
+        if !typed.is_empty() {
+            return typed
+                .parse::<f64>()
+                .ok()
+                .filter(|radius| radius.is_finite() && *radius >= 0.0);
+        }
+        let shapes = self.corner_fillet_shapes();
+        if shapes.is_empty() {
+            return None;
+        }
+        if let Some(applied) = self.inspector.corner_radius
+            && shapes.iter().all(|shape| {
+                (shape.radius - applied).abs() <= 0.5 || (shape.limited && shape.radius < applied)
+            })
+        {
+            return Some(applied);
+        }
+        runebender::font::FilletShape::shared(&shapes).map(|shape| shape.radius)
+    }
+
+    /// Whether the selected fillets have different radii that the Radius field cannot name.
+    pub(crate) fn corner_radius_mixed(&self) -> bool {
+        self.corner_radius_value().is_none() && !self.corner_fillet_shapes().is_empty()
+    }
+
+    /// The smoothing the slider shows.
+    ///
+    /// A typed percentage that has not been applied yet comes first. Then the stored value
+    /// shows while every selected fillet has it, within the tolerance of its snapped endpoints,
+    /// or was held below it by its sides, as in Figma. Otherwise the selected fillets' shared
+    /// value shows, and the stored value for a selection of different values.
+    pub(crate) fn corner_smoothing_value(&self) -> f64 {
+        if let Some(typed) = typed_smoothing(&self.inspector.corner_smoothing_buf) {
+            return typed;
+        }
+        let stored = self.inspector.corner_smoothing;
+        let shapes = self.corner_fillet_shapes();
+        if fillets_allow_smoothing(&shapes, stored) {
+            return stored;
+        }
+        match shared_fillet_smoothing(&shapes) {
+            Some(Some(shape)) => shape.smoothing,
+            _ => stored,
+        }
+    }
+
+    /// Whether the selected fillets have different smoothing values that no stored value
+    /// explains.
+    pub(crate) fn corner_smoothing_mixed(&self) -> bool {
+        let shapes = self.corner_fillet_shapes();
+        !fillets_allow_smoothing(&shapes, self.inspector.corner_smoothing)
+            && shared_fillet_smoothing(&shapes).is_none()
+    }
+
     pub(crate) fn command_filter_slant(&mut self) {
         if let Ok(degrees) = self.inspector.slant_buf.trim().parse::<f64>()
             && degrees != 0.0
@@ -1192,7 +1412,7 @@ impl Workspace {
             A::HyperToCubic => self.apply_op(|s| s.hyper_to_cubic()),
             A::QuadsToCubics => self.apply_op(|s| s.quads_to_cubics()),
             A::CubicsToQuads => self.apply_op(|s| s.cubics_to_quads()),
-            A::RoundCorners => self.apply_op(|s| s.round_corners()),
+            A::RoundCorners => self.command_round_corners(),
             A::Harmonize => self.apply_op(|s| s.harmonize()),
             A::Balance => self.apply_op(|s| s.balance()),
             A::Optimize => self.apply_op(|s| s.optimize()),
@@ -1270,6 +1490,7 @@ impl Workspace {
             A::GridDots => self.view.grid_lines = false,
             A::GridLines => self.view.grid_lines = true,
             A::MeasureSideBearings => self.view.bearings = !self.view.bearings,
+            A::MeasureCornerRadii => self.view.corner_radii = !self.view.corner_radii,
             A::MeasurePopcount => self.view.popcount = !self.view.popcount,
             A::MeasureAllOn => {
                 self.view.colorize = true;
@@ -1278,6 +1499,7 @@ impl Workspace {
                 self.view.sizes = true;
                 self.view.spans = true;
                 self.view.bearings = true;
+                self.view.corner_radii = true;
             }
             A::MeasureAllOff => {
                 self.view.colorize = false;
@@ -1286,6 +1508,7 @@ impl Workspace {
                 self.view.sizes = false;
                 self.view.spans = false;
                 self.view.bearings = false;
+                self.view.corner_radii = false;
             }
             A::GenerateMissing => match self.selected_coverage_filter() {
                 Some(set) => self.generate_missing(set, None),
@@ -1607,6 +1830,112 @@ mod tests {
         }
         glyph.contours.push(contour);
         glyph
+    }
+
+    /// A workspace whose glyph A is an L-shaped stroke 30 units wide, with the outer and the
+    /// inner corner of its bend selected.
+    fn bend_workspace(name: &str) -> Workspace {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-corner-{name}-{}.ufo",
+            std::process::id()
+        ));
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = 500.0;
+        glyph.codepoints = norad::Codepoints::new(['A']);
+        let mut contour = norad::Contour::default();
+        for (x, y) in [
+            (0.0, 0.0),
+            (300.0, 0.0),
+            (300.0, 30.0),
+            (30.0, 30.0),
+            (30.0, 300.0),
+            (0.0, 300.0),
+        ] {
+            contour.points.push(norad::ContourPoint::new(
+                x,
+                y,
+                norad::PointType::Line,
+                false,
+                None,
+                None,
+            ));
+        }
+        glyph.contours.push(contour);
+        let mut font = norad::Font::new();
+        font.default_layer_mut().insert_glyph(glyph);
+        font.save(&path).expect("the fixture saves");
+        let mut app = Workspace::open(&path).expect("the fixture opens");
+        std::fs::remove_dir_all(&path).ok();
+        let index = app.font.index_of("A").expect("A exists");
+        app.open_glyph(index);
+        let corners = [0, 3].map(|point| app.session.point_id_at(0, point).expect("a corner"));
+        Arc::make_mut(&mut app.session).select_points(corners, false);
+        app
+    }
+
+    /// The radii of the selected fillets, smallest first, to a tenth of a unit.
+    fn selected_radii(app: &Workspace) -> Vec<(i64, i64)> {
+        let mut shapes: Vec<_> = app
+            .session
+            .selected_fillet_shapes()
+            .into_iter()
+            .map(|shape| {
+                (
+                    (shape.radius * 10.0).round() as i64,
+                    (shape.smoothing * 100.0).round() as i64,
+                )
+            })
+            .collect();
+        shapes.sort_unstable();
+        shapes
+    }
+
+    #[test]
+    fn switching_concentric_rounds_the_selected_fillets_again() {
+        let mut app = bend_workspace("switch");
+        app.set_corner_concentric(true);
+        assert!(
+            selected_radii(&app).is_empty(),
+            "the switch alone leaves sharp corners sharp"
+        );
+        app.set_corner_concentric(false);
+
+        app.inspector.corner_radius_buf = "40".into();
+        app.command_round_corners_to_radius();
+        assert_eq!(selected_radii(&app), [(400, 0), (400, 0)]);
+
+        app.set_corner_concentric(true);
+        assert_eq!(
+            selected_radii(&app),
+            [(400, 0), (700, 0)],
+            "the outer fillet moves around the inner centre"
+        );
+        assert_eq!(app.corner_radius_value(), Some(40.0));
+
+        app.set_corner_concentric(false);
+        assert_eq!(selected_radii(&app), [(400, 0), (400, 0)]);
+    }
+
+    #[test]
+    fn enter_in_the_smoothing_field_rounds_like_enter_in_the_radius_field() {
+        // Sharp corners take the radius in the Radius field with the typed smoothing.
+        let mut app = bend_workspace("smoothing-sharp");
+        app.inspector.corner_radius_buf = "20".into();
+        app.inspector.corner_smoothing_buf = "50%".into();
+        app.command_corner_smoothing_entry();
+        assert_eq!(selected_radii(&app), [(200, 50), (200, 50)]);
+        assert!(app.inspector.corner_smoothing_buf.is_empty());
+
+        // Existing fillets keep their radius and take the new smoothing.
+        app.inspector.corner_smoothing_buf = "20".into();
+        app.command_corner_smoothing_entry();
+        assert_eq!(selected_radii(&app), [(200, 20), (200, 20)]);
+
+        // Without any radius, Enter only eases and leaves sharp corners sharp.
+        let mut app = bend_workspace("smoothing-none");
+        app.inspector.corner_smoothing_buf = "50".into();
+        app.command_corner_smoothing_entry();
+        assert!(selected_radii(&app).is_empty());
     }
 
     #[test]
@@ -2712,4 +3041,43 @@ impl Workspace {
     pub(crate) fn copy_selected_glyphs_as_text(&mut self) {
         self.note = "Clipboard is not available in this demo".into();
     }
+}
+
+/// The fillet whose smoothing every one of `shapes` shares within their snapping tolerances.
+///
+/// The inner `None` means no fillet is selected; the outer `None` means the values differ.
+fn shared_fillet_smoothing(
+    shapes: &[runebender::font::FilletShape],
+) -> Option<Option<runebender::font::FilletShape>> {
+    let Some(first) = shapes.first() else {
+        return Some(None);
+    };
+    shapes
+        .iter()
+        .all(|shape| {
+            (shape.smoothing - first.smoothing).abs()
+                <= shape.smoothing_tolerance + first.smoothing_tolerance + 1e-9
+        })
+        .then_some(Some(*first))
+}
+
+/// A typed smoothing percentage, such as `40` or `40%`, as a fraction from 0 to 1.
+fn typed_smoothing(typed: &str) -> Option<f64> {
+    typed
+        .trim()
+        .trim_end_matches('%')
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|percent| percent.is_finite())
+        .map(|percent| (percent / 100.0).clamp(0.0, 1.0))
+}
+
+/// Whether every one of `shapes` has `smoothing`, within its snapping tolerance, or was held
+/// below it by its sides.
+fn fillets_allow_smoothing(shapes: &[runebender::font::FilletShape], smoothing: f64) -> bool {
+    shapes.iter().all(|shape| {
+        (shape.smoothing - smoothing).abs() <= shape.smoothing_tolerance + 1e-9
+            || (shape.limited && shape.smoothing < smoothing)
+    })
 }

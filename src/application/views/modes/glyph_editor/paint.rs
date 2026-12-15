@@ -1165,7 +1165,8 @@ impl EditorWidget {
         }
     }
 
-    /// Paint the measure overlay: segment and handle lengths, segment sizes and side bearings.
+    /// Paint the measure overlay: segment and handle lengths, segment sizes, side bearings and
+    /// corner radii.
     fn paint_measurements(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
         // Measure overlay: segment and handle lengths, and side bearings.
         if self.view.measures() && self.interp.is_none() {
@@ -1256,6 +1257,9 @@ impl EditorWidget {
                     quiet,
                     Anchor::Middle,
                 );
+            }
+            if self.view.corner_radii {
+                self.paint_corner_radii(painter, affine);
             }
         }
     }

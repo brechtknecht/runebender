@@ -52,6 +52,9 @@ pub(crate) const START_MARKER_HALF_WIDTH: f64 = 0.85;
 /// Smooth starts soften the three wedge corners by this edge fraction.
 pub(crate) const START_MARKER_SMOOTH_CUT: f64 = 0.25;
 
+/// Screen space between a fillet's middle and the nearest edge of its Corner Radii label.
+pub(crate) const FILLET_LABEL_GAP: f64 = 6.0;
+
 /// Caret caps scale with the composed line while staying compact at extremes.
 pub(crate) const TEXT_CURSOR_CAP_FRACTION: f64 = 0.075;
 pub(crate) const TEXT_CURSOR_CAP_MIN: f64 = 4.0;

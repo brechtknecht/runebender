@@ -95,6 +95,8 @@ pub(crate) struct ViewOptions {
     pub spans: bool,
     /// Draw and label the side bearings.
     pub bearings: bool,
+    /// Label each fillet with its radius and smoothing, muted where its sides limit it.
+    pub corner_radii: bool,
     /// Spell lengths as sums of powers of two: 96 = 64+32.
     pub popcount: bool,
     /// Show every component's points in place, ready to edit.

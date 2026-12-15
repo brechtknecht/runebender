@@ -21,6 +21,8 @@ import sparkle
 
 
 ROOT = Path(__file__).resolve().parents[2]
+OFFICIAL_APP_NAME = "Runebender"
+OFFICIAL_BUNDLE_IDENTIFIER = "org.runebender.Runebender"
 TARGETS = {
     "aarch64-apple-darwin": ("arm64", "apple-silicon"),
     "x86_64-apple-darwin": ("x86_64", "intel"),
@@ -102,6 +104,14 @@ def package(args):
         raise RuntimeError(f"Icon does not exist: {args.icon}")
     if args.icon and args.icon.suffix.lower() not in (".icns", ".png"):
         raise RuntimeError("--icon must be a macOS .icns file or a square PNG")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]*", args.app_name):
+        raise RuntimeError("--app-name may contain letters, digits, spaces, '.', '_' and '-'")
+    if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", args.bundle_identifier):
+        raise RuntimeError("--bundle-identifier must be a reverse-DNS name such as org.example.Editor")
+    # The update feed delivers the official app, which would replace a separately named build.
+    separate = (args.app_name, args.bundle_identifier) != (OFFICIAL_APP_NAME, OFFICIAL_BUNDLE_IDENTIFIER)
+    if separate and not args.without_updates:
+        raise RuntimeError("A build with its own name or bundle identifier requires --without-updates")
     config = sparkle.configuration()
     vendor = None if args.without_updates else sparkle.framework()
 
@@ -122,7 +132,7 @@ def package(args):
     mode = "notarized" if args.identity else "local"
     if args.without_updates and args.identity:
         mode += "-managed"
-    name = f"Runebender-{version}-macos-{label}-{mode}"
+    name = f"{args.app_name.replace(' ', '-')}-{version}-macos-{label}-{mode}"
     target_dir = Path(metadata["target_directory"])
     started = datetime.now(timezone.utc)
     stamp = started.strftime("%Y%m%dT%H%M%S%fZ")
@@ -188,7 +198,7 @@ def package(args):
 
     output.mkdir(parents=True)
     staging = output / "volume"
-    app = staging / "Runebender.app"
+    app = staging / f"{args.app_name}.app"
     contents = app / "Contents"
     resources = contents / "Resources"
     executable = contents / "MacOS" / "runebender"
@@ -200,10 +210,10 @@ def package(args):
     executable.chmod(0o755)
     info = {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "Runebender",
-        "CFBundleName": "Runebender",
+        "CFBundleDisplayName": args.app_name,
+        "CFBundleName": args.app_name,
         "CFBundleExecutable": "runebender",
-        "CFBundleIdentifier": "org.runebender.Runebender",
+        "CFBundleIdentifier": args.bundle_identifier,
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": numeric_version[1],
@@ -267,24 +277,24 @@ def package(args):
 
     (staging / "Applications").symlink_to("/Applications")
     (staging / "Read me.txt").write_text(
-        "Drag Runebender.app to Applications, then eject this disk image.\n"
-        "Launch Runebender from Applications and use File > Open to open a font.\n"
+        f"Drag {args.app_name}.app to Applications, then eject this disk image.\n"
+        f"Launch {args.app_name} from Applications and use File > Open to open a font.\n"
         "Runebender is experimental; work on copies of important fonts.\n"
         "Fontspector notices and source downloads are in "
-        "Runebender.app/Contents/Resources/licenses/fontspector/NOTICE.txt.\n"
+        f"{args.app_name}.app/Contents/Resources/licenses/fontspector/NOTICE.txt.\n"
         "Documentation: https://runebender.org\n"
         + ("\nLOCAL TEST BUILD: ad-hoc signed, not notarized or ready for public distribution.\n"
            if args.unsigned else "")
     )
     dmg = output / f"{name}.dmg"
     run(
-        "hdiutil", "create", "-volname", "Runebender", "-srcfolder", staging,
+        "hdiutil", "create", "-volname", args.app_name, "-srcfolder", staging,
         "-ov", "-format", "UDZO", dmg,
     )
     if args.identity:
         run(
             "codesign", "--sign", identity, "--timestamp",
-            "--identifier", "org.runebender.Runebender.dmg", dmg,
+            "--identifier", f"{args.bundle_identifier}.dmg", dmg,
         )
         notarize(dmg, args.notary_profile, output / "dmg-notarization.json")
         run("xcrun", "stapler", "staple", dmg)
@@ -344,6 +354,14 @@ def main():
     parser.add_argument(
         "--without-updates", action="store_true",
         help="omit Sparkle for managed distributions or local builds",
+    )
+    parser.add_argument(
+        "--app-name", default=OFFICIAL_APP_NAME,
+        help=f"application and disk image name, for a build installed beside the official app; default: {OFFICIAL_APP_NAME}",
+    )
+    parser.add_argument(
+        "--bundle-identifier", default=OFFICIAL_BUNDLE_IDENTIFIER,
+        help=f"macOS bundle identifier; another value requires --without-updates; default: {OFFICIAL_BUNDLE_IDENTIFIER}",
     )
     args = parser.parse_args()
     try:

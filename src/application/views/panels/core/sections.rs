@@ -10,8 +10,8 @@ use crate::application::design;
 use crate::application::design::recipes::{
     self, BoundsEditor, BoundsField, Group, Row, click,
     rows::{
-        ActionIcon, ActionItem, AxisPosition, RowButton, SliderOptions, SliderSnap, TextField,
-        Tone, section_of_with_header_height,
+        ActionIcon, ActionItem, AxisPosition, NumberStep, RowButton, SliderDrag, SliderEntry,
+        SliderOptions, SliderSnap, TextField, Tone, section_of_with_header_height,
     },
     section_of,
 };
@@ -582,6 +582,63 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
     .mount()
 }
 
+/// The Smoothing slider: how far fillets ease into their lines, from circular to twice as long.
+fn corner_smoothing_row(app: &Workspace) -> Row {
+    let smoothing = app.corner_smoothing_value();
+    let mixed = app.corner_smoothing_mixed();
+    Row::Slider {
+        caption: "Smoothing".into(),
+        min: 0.0,
+        max: 1.0,
+        value: smoothing,
+        on_change: Arc::new(|app, value| app.slide_corner_smoothing(value, false)),
+        options: SliderOptions {
+            step: Some(0.01),
+            entry: Some(SliderEntry {
+                text: if !app.inspector.corner_smoothing_buf.is_empty() {
+                    app.inspector.corner_smoothing_buf.clone()
+                } else if mixed {
+                    String::new()
+                } else {
+                    format!("{:.0}%", smoothing * 100.0)
+                },
+                placeholder: if mixed { "Mixed" } else { "" },
+                on_edit: Arc::new(|app, text| app.inspector.corner_smoothing_buf = text),
+                on_enter: Arc::new(|app, text| {
+                    app.inspector.corner_smoothing_buf = text;
+                    app.command_corner_smoothing_entry();
+                }),
+                step: Some(NumberStep {
+                    min: Some(0.0),
+                    max: Some(100.0),
+                }),
+            }),
+            drag: Some(SliderDrag {
+                on_change: Arc::new(|app, value| app.slide_corner_smoothing(value, true)),
+                on_end: Arc::new(Workspace::finish_corner_smoothing_slider),
+            }),
+            ..Default::default()
+        },
+    }
+}
+
+/// The Radius field's text: what the user typed, or else the selected fillets' radius.
+fn corner_radius_text(app: &Workspace) -> String {
+    if !app.inspector.corner_radius_buf.is_empty() {
+        return app.inspector.corner_radius_buf.clone();
+    }
+    app.corner_radius_value()
+        .map(|radius| {
+            let whole = radius.round();
+            if (radius - whole).abs() < 0.05 {
+                format!("{whole}")
+            } else {
+                format!("{radius:.1}")
+            }
+        })
+        .unwrap_or_default()
+}
+
 /// Curve and outline operations follow GPUI in their own disclosure below
 /// geometric transformations.
 pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -598,9 +655,37 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
             action("Add Extremes", Session::add_extremes),
         ]),
         Row::ButtonRow([
-            action("Round Corners", Session::round_corners),
+            RowButton::new("Round Corners", |app| app.command_round_corners()),
             action("Reverse", Session::reverse),
         ]),
+        Row::InlineField(
+            TextField::new(
+                "Radius",
+                if app.corner_radius_mixed() {
+                    "Mixed"
+                } else {
+                    ""
+                },
+                corner_radius_text(app),
+                |app, value| {
+                    app.inspector.corner_radius_buf = value;
+                },
+            )
+            .on_enter(|app, value| {
+                app.inspector.corner_radius_buf = value;
+                app.command_round_corners_to_radius();
+            })
+            .step(NumberStep {
+                min: Some(0.0),
+                max: None,
+            }),
+        ),
+        corner_smoothing_row(app),
+        Row::Toggle {
+            caption: "Concentric".into(),
+            checked: app.inspector.corner_concentric,
+            on_toggle: Arc::new(Workspace::set_corner_concentric),
+        },
         Row::Secondary {
             text: "Snap to Grid".into(),
             on_click: click(|app| app.apply_op(Session::snap_to_dot_grid)),
@@ -773,7 +858,7 @@ pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + us
     section_of(app, "Curves", "Curves", vec![Group::new("", rows)]).mount()
 }
 
-/// Labels for handle and segment lengths, spans, and side bearings.
+/// Labels for handle and segment lengths, spans, side bearings, and corner radii.
 pub(crate) fn measure_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let view = app.view;
     let rows = vec![
@@ -788,6 +873,9 @@ pub(crate) fn measure_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         }),
         toggle_row("Bearings", view.bearings, |app, checked| {
             app.view.bearings = checked;
+        }),
+        toggle_row("Corner Radii", view.corner_radii, |app, checked| {
+            app.view.corner_radii = checked;
         }),
         toggle_row("Popcount Sums", view.popcount, |app, checked| {
             app.view.popcount = checked;

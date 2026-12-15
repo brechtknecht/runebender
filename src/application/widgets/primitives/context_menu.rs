@@ -54,6 +54,8 @@ pub(crate) enum MenuAction {
     Op(fn(&mut crate::application::controller::session::Session) -> bool),
     /// Add an anchor where the menu was opened.
     AddAnchor,
+    /// Round the selected corners with the inspector's corner radius and smoothing.
+    RoundCorners,
     /// Switch the selected component between manual and automatic placement.
     ToggleComponentAlignment,
     /// Edit this component's base glyph in place, inside the composite.

@@ -116,6 +116,8 @@ pub(crate) enum AppAction {
     MeasureSizes,
     MeasureSpans,
     MeasureSideBearings,
+    /// Label each fillet with its radius and smoothing.
+    MeasureCornerRadii,
     MeasurePopcount,
     MeasureAllOn,
     MeasureAllOff,

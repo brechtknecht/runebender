@@ -371,14 +371,35 @@ where
     F: Fn(&mut Workspace, String) + Send + Sync + 'static,
     G: Fn(&mut Workspace, String) + Send + Sync + 'static,
 {
-    sized_box(input_typography::input_typography(
-        text_input(value, move |app: &mut Workspace, v| on_change(app, v))
-            .on_enter(move |app: &mut Workspace, v| on_enter(app, v))
-            .placeholder(placeholder)
-            .text_color(pal.text)
-            .placeholder_color(pal.placeholder_ink()),
-        pal,
-    ))
+    field_stepping(pal, placeholder, value, on_change, on_enter, None)
+}
+
+/// A bare text field whose number changes with Arrow Up and Arrow Down when it has a `step`.
+///
+/// Each arrow key commits the new number through `on_change` and `on_enter`.
+pub(crate) fn field_stepping<F, G>(
+    pal: &Palette,
+    placeholder: &'static str,
+    value: String,
+    on_change: F,
+    on_enter: G,
+    step: Option<input_typography::NumberStep>,
+) -> impl WidgetView<Workspace> + use<F, G>
+where
+    F: Fn(&mut Workspace, String) + Send + Sync + 'static,
+    G: Fn(&mut Workspace, String) + Send + Sync + 'static,
+{
+    sized_box(
+        input_typography::input_typography(
+            text_input(value, move |app: &mut Workspace, v| on_change(app, v))
+                .on_enter(move |app: &mut Workspace, v| on_enter(app, v))
+                .placeholder(placeholder)
+                .text_color(pal.text)
+                .placeholder_color(pal.placeholder_ink()),
+            pal,
+        )
+        .step(step),
+    )
     .dims(Dimensions::new(
         Dim::Stretch,
         Dim::Fixed(Length::px(pal.layout.control_height)),
@@ -517,16 +538,20 @@ where
     G: Fn(&mut Workspace, String) + Send + Sync + 'static,
     H: Fn(&mut Workspace) + Send + Sync + 'static,
 {
-    sized_box(input_typography::input_typography(
-        text_input(value, move |app: &mut Workspace, v| on_change(app, v))
-            .on_enter(move |app: &mut Workspace, v| on_enter(app, v))
-            .on_cancel(move |app: &mut Workspace, _| on_escape(app))
-            .insert_newline(masonry::widgets::InsertNewline::OnShiftEnter)
-            .placeholder(placeholder)
-            .text_color(pal.text)
-            .placeholder_color(pal.placeholder_ink()),
-        pal,
-    ))
+    sized_box(
+        input_typography::input_typography(
+            text_input(value, move |app: &mut Workspace, v| on_change(app, v))
+                .on_enter(move |app: &mut Workspace, v| on_enter(app, v))
+                .on_cancel(move |app: &mut Workspace, _| on_escape(app))
+                .insert_newline(masonry::widgets::InsertNewline::OnShiftEnter)
+                .placeholder(placeholder)
+                .text_color(pal.text)
+                .placeholder_color(pal.placeholder_ink()),
+            pal,
+        )
+        // Tabbing back into a draft must not put the whole draft one keystroke from deletion.
+        .keep_caret_on_focus(),
+    )
     .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
 }
 
