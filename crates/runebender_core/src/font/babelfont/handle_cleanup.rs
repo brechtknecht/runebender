@@ -313,9 +313,10 @@ impl LayerEditDraft {
     /// corner takes `radius` and `smoothing` as in [`Self::round_selected_corners_to_radius`].
     /// The outer corner takes the radius `radius + width`, where `width` is the distance between
     /// the bend's parallel lines, and the smoothing `smoothing * radius / (radius + width)`, so
-    /// both fillets leave their lines at the same place across the stroke. Where the inner
-    /// corner's sides shorten its fillet, the outer corner follows the shortened fillet. Each
-    /// outer fillet is still limited by its own sides.
+    /// both fillets leave their lines at the same place across the stroke. Where the sides of
+    /// either corner are too short for that, the smoothing and then the inner radius shrink
+    /// until both fillets fit, so the stroke keeps its width around the bend. A bend too tight
+    /// for any inner fillet keeps its inner corner sharp and turns the outer fillet around it.
     ///
     /// Where the two legs of a bend differ in width by more than half a unit, no circle around
     /// the inner fillet's centre touches both outer lines. The outer fillet then becomes an
@@ -339,7 +340,8 @@ impl LayerEditDraft {
     }
 
     /// Change how far the selected fillets ease into their lines while each inner fillet keeps
-    /// its radius and each outer fillet shares its inner fillet's centre.
+    /// its radius, as far as both fillets fit their sides, and each outer fillet shares its
+    /// inner fillet's centre.
     ///
     /// Pairs form as in [`Self::round_selected_corners_concentric`], but only between two
     /// fillets: sharp corners stay sharp, and a pair with a sharp corner is smoothed as two
@@ -356,21 +358,34 @@ impl LayerEditDraft {
     /// order.
     ///
     /// That is every fillet of [`Self::selected_fillet_shapes`] except the outer corner of each
-    /// pair that [`Self::round_selected_corners_concentric`] would make concentric.
+    /// pair that [`Self::round_selected_corners_concentric`] would make concentric. An inner
+    /// fillet also counts as limited where its outer corner's sides leave it no more room.
     pub fn selected_concentric_fillet_shapes(&self, selected: &[PointId]) -> Vec<FilletShape> {
         let selected: HashSet<_> = selected.iter().copied().collect();
         if selected.is_empty() {
             return Vec::new();
         }
         let corners = self.selected_corners(&selected);
-        let outer: HashSet<_> = concentric_pairs(&corners)
-            .into_iter()
-            .map(|pair| corners[pair.outer].key)
+        let pairs = concentric_pairs(&corners);
+        let outer: HashSet<_> = pairs.iter().map(|pair| corners[pair.outer].key).collect();
+        let inner_limits: HashMap<_, _> = pairs
+            .iter()
+            .map(|pair| {
+                let inner = &corners[pair.inner];
+                let limit = concentric_limit(pair, inner, &corners[pair.outer]);
+                (inner.key, (limit, inner.half_tangent))
+            })
             .collect();
         self.measured_fillets(Some(&selected))
             .into_iter()
             .filter(|(key, _, _)| !outer.contains(key))
-            .map(|(_, _, shape)| shape)
+            .map(|(key, _, mut shape)| {
+                if let Some(&(limit, half_tangent)) = inner_limits.get(&key) {
+                    let offset = shape.radius / half_tangent * (1.0 + shape.smoothing);
+                    shape.limited |= offset >= limit - 0.5 * RADIUS_GRID - 1e-6;
+                }
+                shape
+            })
             .collect()
     }
 
@@ -408,7 +423,7 @@ impl LayerEditDraft {
     ///
     /// Two fillets count as concentric when they would pair as in
     /// [`Self::round_selected_corners_concentric`] and the outer one lies within half a unit of
-    /// where that function would put it around the inner one.
+    /// the fillet that shares the inner one's centre.
     pub fn fillet_annotations(&self) -> Vec<FilletAnnotation> {
         let fillets = self.measured_fillets(None);
         let keys: HashSet<_> = fillets.iter().map(|(key, _, _)| *key).collect();
@@ -592,18 +607,29 @@ impl LayerEditDraft {
                 (None, Some(radius)) if outer.fillet => radius,
                 (None, _) => continue,
             };
+            let (mut tangent_offset, mut inner_smoothing) =
+                concentric_fit(&pair, &inner, &outer, inner_radius, smoothing);
+            if tangent_offset * (1.0 + inner_smoothing) < RADIUS_GRID {
+                if radius.is_none() {
+                    // Smoothing alone never removes a fillet, so these two ease independently.
+                    continue;
+                }
+                // The bend has no room for an inner fillet, so the inner corner stays sharp and
+                // the outer fillet turns around it.
+                (tangent_offset, inner_smoothing) = (0.0, 0.0);
+            }
             plan.corners.insert(
                 inner.key,
                 RoundProfile::Radius {
-                    radius: Some(inner_radius),
-                    smoothing,
+                    radius: Some(tangent_offset * inner.half_tangent),
+                    smoothing: inner_smoothing,
                     stretch: 1.0,
                     outgoing_smoothing: None,
                 },
             );
             plan.corners.insert(
                 outer.key,
-                concentric_outer_profile(&pair, &inner, &outer, inner_radius, smoothing),
+                concentric_outer_profile(&pair, &outer, tangent_offset, inner_smoothing),
             );
             concentric_count += 1;
             if pair.mismatched() {
@@ -1419,18 +1445,42 @@ fn fitted_fillet(tangent_offset: f64, smoothing: f64, limit: f64) -> (f64, f64) 
     }
 }
 
-/// The profile that makes an outer corner's fillet concentric with an inner fillet of
-/// `inner_radius` and `smoothing`, as its sides allow it.
-fn concentric_outer_profile(
+/// The tangent offset and smoothing of a bend's inner fillet of `inner_radius` and `smoothing`
+/// that leave room for both of the bend's fillets.
+///
+/// The outer fillet ends one leg width, measured along its lines, beyond the inner fillet. A
+/// limit on the outer corner's sides therefore limits the inner fillet too: shrinking only the
+/// outer fillet would move its centre away from the inner one and thicken the stroke in the
+/// bend. As in [`fitted_fillet`], the smoothing shrinks first and then the radius.
+fn concentric_fit(
     pair: &ConcentricPair,
     inner: &SelectedCorner,
     outer: &SelectedCorner,
     inner_radius: f64,
     smoothing: f64,
+) -> (f64, f64) {
+    fitted_fillet(
+        inner_radius / inner.half_tangent,
+        smoothing,
+        concentric_limit(pair, inner, outer),
+    )
+}
+
+/// The farthest the ends of a bend's inner fillet may lie from the inner corner so that both of
+/// the bend's fillets fit their sides.
+fn concentric_limit(pair: &ConcentricPair, inner: &SelectedCorner, outer: &SelectedCorner) -> f64 {
+    let reach = pair.incoming_width.max(pair.outgoing_width) / outer.half_tangent;
+    inner.limit.min(outer.limit - reach).max(0.0)
+}
+
+/// The profile that makes an outer corner's fillet concentric with an inner fillet whose arc
+/// leaves its lines `tangent_offset` from the inner corner, eased by `inner_smoothing`.
+fn concentric_outer_profile(
+    pair: &ConcentricPair,
+    outer: &SelectedCorner,
+    tangent_offset: f64,
+    inner_smoothing: f64,
 ) -> RoundProfile {
-    // The outer fillet follows the inner fillet its sides allow.
-    let (tangent_offset, inner_smoothing) =
-        fitted_fillet(inner_radius / inner.half_tangent, smoothing, inner.limit);
     // Each outer line lies one leg width beyond the inner line parallel to it, so the outer
     // fillet touches a line that much farther along the other line.
     let incoming_offset = tangent_offset + pair.outgoing_width / outer.half_tangent;
@@ -1457,17 +1507,24 @@ fn is_concentric(pair: &ConcentricPair, inner: &SelectedCorner, outer: &Selected
         smoothing,
         stretch,
         outgoing_smoothing,
-    } = concentric_outer_profile(pair, inner, outer, inner_radius, inner.smoothing)
+    } = concentric_outer_profile(
+        pair,
+        outer,
+        inner_radius / inner.half_tangent,
+        inner.smoothing,
+    )
     else {
         return false;
     };
+    // No side limit applies here: an outer fillet that its sides cut short has another centre
+    // than the inner fillet and must not count as concentric.
     let Some(expected) = smoothed_fillet(
         outer.position,
         [outer.incoming, outer.outgoing],
         radius,
         [smoothing, outgoing_smoothing.unwrap_or(smoothing)],
         stretch,
-        outer.limit,
+        f64::INFINITY,
     ) else {
         return false;
     };

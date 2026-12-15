@@ -22,6 +22,7 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 - A **Concentric** option under Smoothing rounds the inner and outer corners of a stroke bend around one centre.
   Radius and Smoothing then describe the inner corner, and the outer corner takes the radius plus the stroke width and the smoothing that keeps both curves starting at the same place across the stroke.
   Where the two legs of a bend differ in width, the outer corner becomes elliptical around the same centre, and the status line says so.
+  Where the sides of the outer corner are too short for that radius, the inner radius shrinks with it, so the stroke stays as wide in the bend as on its legs.
 - View › Measure › **Corner Radii** (`R`) labels each fillet with its radius and smoothing, and the labels follow live Radius and Smoothing drags.
   Fillets whose sides leave no room for a larger radius or more smoothing show their label in muted ink.
   Fillets that share their centre with the fillet across a stroke bend show their label in the highlight color of selected points.
