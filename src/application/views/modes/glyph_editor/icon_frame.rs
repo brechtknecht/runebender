@@ -10,6 +10,7 @@
 //! with its side margins shows where the drawing sits inside its advance.
 //! The baseline, cap height and advance edges stay visible because the glyph is still set
 //! as type.
+//! A font without a cap height centres the template between its descender and ascender.
 
 use super::*;
 
@@ -33,16 +34,18 @@ pub(super) struct IconTemplate {
 }
 
 impl IconTemplate {
-    /// The template for a glyph `advance` wide in a font whose capitals are `cap_height` tall.
+    /// The template for a glyph `advance` wide whose medium scale fills `band`.
     ///
-    /// Returns `None` when the cap height is not positive, since nothing can be centred on it.
-    pub(super) fn new(advance: f64, cap_height: f64) -> Option<Self> {
-        if !(cap_height.is_finite() && cap_height > 0.0 && advance.is_finite()) {
+    /// Returns `None` when the band is empty, since nothing can be centred on it.
+    pub(super) fn new(advance: f64, band: (f64, f64)) -> Option<Self> {
+        let (bottom, top) = band;
+        let height = top - bottom;
+        if !(height.is_finite() && height > 0.0 && advance.is_finite()) {
             return None;
         }
-        let center = Point::new(advance / 2.0, cap_height / 2.0);
+        let center = Point::new(advance / 2.0, (bottom + top) / 2.0);
         let square = |scale: f64| {
-            let half = cap_height * scale / 2.0;
+            let half = height * scale / 2.0;
             Rect::new(
                 center.x - half,
                 center.y - half,
@@ -56,6 +59,21 @@ impl IconTemplate {
             small: square(SMALL_SCALE),
             large: square(LARGE_SCALE),
         })
+    }
+}
+
+/// The vertical band the medium scale fills, from `bottom` to `top`.
+///
+/// Symbols sit between the baseline and the cap height.
+/// A font without a cap height, such as a pure symbol font, centres them between the
+/// descender and the ascender instead, as the glyph-grid preview does.
+pub(super) fn icon_band(cap_height: f64, ascender: f64, descender: f64) -> Option<(f64, f64)> {
+    if cap_height.is_finite() && cap_height > 0.0 {
+        Some((0.0, cap_height))
+    } else if ascender.is_finite() && descender.is_finite() && ascender > descender {
+        Some((descender, ascender))
+    } else {
+        None
     }
 }
 
@@ -73,7 +91,8 @@ impl EditorWidget {
         let screen_rect =
             |rect: Rect| Rect::from_points(screen(rect.x0, rect.y0), screen(rect.x1, rect.y1));
 
-        let template = IconTemplate::new(advance, m.cap_height);
+        let band = icon_band(m.cap_height, m.ascender, m.descender);
+        let template = band.and_then(|band| IconTemplate::new(advance, band));
         let top = template.map_or(m.upm.max(m.ascender), |t| t.large.y1.max(m.cap_height));
         let bottom = template.map_or(m.descender, |t| t.large.y0.min(0.0));
         let x0 = screen(0.0, 0.0).x;
@@ -124,7 +143,12 @@ impl EditorWidget {
         // The baseline and cap height run past the advance so the glyph still lines up with text.
         let reach = (x1 - x0).abs().max(1.0) * 0.25;
         let (left, right) = (x0.min(x1) - reach, x0.max(x1) + reach);
-        for y in [0.0, m.cap_height].into_iter().filter(|y| y.is_finite()) {
+        // Without a cap height, the ascender and descender bound the band instead.
+        let mut lines = vec![0.0];
+        if let Some((bottom, top)) = band {
+            lines.extend([bottom, top]);
+        }
+        for y in lines.into_iter().filter(|y| y.is_finite()) {
             painter.fill_rect(
                 horizontal_rule_rect(left, right, screen(0.0, y).y, rule),
                 line,
@@ -191,14 +215,14 @@ mod tests {
 
     #[test]
     fn medium_scale_stands_on_the_baseline_and_reaches_the_cap_height() {
-        let template = IconTemplate::new(1000.0, 700.0).unwrap();
+        let template = IconTemplate::new(1000.0, (0.0, 700.0)).unwrap();
         assert_eq!(template.center, Point::new(500.0, 350.0));
         assert_eq!(template.medium, Rect::new(150.0, 0.0, 850.0, 700.0));
     }
 
     #[test]
     fn small_and_large_scales_share_the_medium_centre() {
-        let template = IconTemplate::new(800.0, 700.0).unwrap();
+        let template = IconTemplate::new(800.0, (0.0, 700.0)).unwrap();
         assert_eq!(template.small.center(), template.center);
         assert_eq!(template.large.center(), template.center);
         assert!((template.small.height() - 700.0 * SMALL_SCALE).abs() < 1e-9);
@@ -206,8 +230,19 @@ mod tests {
     }
 
     #[test]
-    fn no_template_without_a_cap_height() {
-        assert_eq!(IconTemplate::new(600.0, 0.0), None);
-        assert_eq!(IconTemplate::new(600.0, f64::NAN), None);
+    fn no_template_for_an_empty_band() {
+        assert_eq!(IconTemplate::new(600.0, (0.0, 0.0)), None);
+        assert_eq!(IconTemplate::new(600.0, (0.0, f64::NAN)), None);
+    }
+
+    #[test]
+    fn a_font_without_cap_height_centres_between_descender_and_ascender() {
+        // A symbol font with 300 units per em and no cap height.
+        assert_eq!(icon_band(0.0, 255.0, -45.0), Some((-45.0, 255.0)));
+        let template = IconTemplate::new(300.0, (-45.0, 255.0)).unwrap();
+        assert_eq!(template.center, Point::new(150.0, 105.0));
+        assert_eq!(template.medium, Rect::new(0.0, -45.0, 300.0, 255.0));
+        assert_eq!(icon_band(700.0, 800.0, -200.0), Some((0.0, 700.0)));
+        assert_eq!(icon_band(0.0, 0.0, 0.0), None);
     }
 }
