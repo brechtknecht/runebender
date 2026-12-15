@@ -68,7 +68,7 @@ impl EditorWidget {
         let rule = DesignStroke::Hairline.px();
         let line = pal.metrics_line();
         let quiet = pal.role("metricQuiet");
-        let faint = quiet.with_alpha(crate::application::design::Alpha::Underlay.value() * 1.8);
+        let faint = quiet.with_alpha(crate::application::design::Alpha::Underlay.value() * 2.5);
         let screen = |x: f64, y: f64| frame_affine * Point::new(x, y);
         let screen_rect =
             |rect: Rect| Rect::from_points(screen(rect.x0, rect.y0), screen(rect.x1, rect.y1));
@@ -154,7 +154,7 @@ impl EditorWidget {
         );
 
         // Shade the margins between the advance edges and the drawing, at the drawing's height.
-        let margin = accent.with_alpha(crate::application::design::Alpha::Underlay.value());
+        let margin = accent.with_alpha(crate::application::design::Alpha::Underlay.value() * 0.3);
         let edge = |x: f64| (affine * Point::new(x, 0.0)).x;
         for (from, to) in [(0.0, bounds.x0), (bounds.x1, advance)] {
             if to > from {
