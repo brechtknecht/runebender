@@ -163,6 +163,22 @@ pub struct ResolvedFontMetrics {
     pub cap_height: f64,
 }
 
+impl ResolvedFontMetrics {
+    /// Height above the baseline that glyph previews center on.
+    ///
+    /// Text fonts center on half the cap height so letters share one baseline.
+    /// Icon fonts often store a cap height of zero,
+    /// which would put the baseline at the preview's center and push every icon into its top half,
+    /// so a cap height that is not positive falls back to the middle of the ascender and descender.
+    pub fn preview_center(&self) -> f64 {
+        if self.cap_height > 0.0 {
+            self.cap_height * 0.5
+        } else {
+            (self.ascender + self.descender) * 0.5
+        }
+    }
+}
+
 /// OpenType OS/2 width class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -752,5 +768,31 @@ mod vertical_tests {
         assert_eq!(written.open_type_vhea_vert_typo_ascender, Some(575));
         assert_eq!(written.open_type_vhea_vert_typo_descender, Some(-425));
         assert_eq!(written.open_type_vhea_vert_typo_line_gap, Some(90));
+    }
+}
+
+#[cfg(test)]
+mod preview_center_tests {
+    use super::*;
+
+    fn metrics(cap_height: f64) -> ResolvedFontMetrics {
+        ResolvedFontMetrics {
+            units_per_em: 300.0,
+            ascender: 255.0,
+            descender: -45.0,
+            x_height: 0.0,
+            cap_height,
+        }
+    }
+
+    #[test]
+    fn text_fonts_center_on_half_the_cap_height() {
+        assert_eq!(metrics(210.0).preview_center(), 105.0);
+    }
+
+    #[test]
+    fn fonts_without_a_cap_height_center_between_ascender_and_descender() {
+        assert_eq!(metrics(0.0).preview_center(), 105.0);
+        assert_eq!(metrics(-10.0).preview_center(), 105.0);
     }
 }

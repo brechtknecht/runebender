@@ -263,7 +263,7 @@ impl Workspace {
         CellMetrics {
             cell,
             compact: false,
-            baseline_offset: self.font.font_info().metrics.resolved().cap_height * 0.5,
+            baseline_offset: self.font.font_info().metrics.resolved().preview_center(),
             upm: self.font.units_per_em(),
             detail: self.detail,
         }
