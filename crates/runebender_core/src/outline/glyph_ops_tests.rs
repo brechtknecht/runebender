@@ -8,7 +8,7 @@
 //! `tests/font/variable_project/main.rs` covers identity preservation, atomic failures and persistence.
 //! These small fixtures retain the historical geometric expectations independently of that suite.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use norad::{Font, Glyph};
@@ -496,16 +496,16 @@ fn short_sides_reduce_smoothing_before_radius() {
     let mut fixture = Fixture::new();
     fixture.edit(|draft| rectangle(draft, Rect::new(0.0, 0.0, 200.0, 20.0)));
     let corner = point_at(&fixture, Point::ORIGIN);
-    // The 20 unit side holds a fillet that starts at most 9 units from the corner.
+    // The 20 unit side holds a lone fillet that starts at most 18 units from the corner.
     let selection = fixture.edit(|draft| {
         draft
-            .round_selected_corners_to_radius(&[corner], 8.0, 1.0)
+            .round_selected_corners_to_radius(&[corner], 12.0, 1.0)
             .unwrap()
             .expect("fillet")
     });
     let shape = fillet_shape(&mut fixture, &selection);
-    assert!(close(shape.radius, 8.0, 1e-9), "{shape:?}");
-    assert!(close(shape.smoothing, 0.125, 1e-9), "{shape:?}");
+    assert!(close(shape.radius, 12.0, 1e-9), "{shape:?}");
+    assert!(close(shape.smoothing, 0.5, 1e-9), "{shape:?}");
 
     let selection = fixture.edit(|draft| {
         draft
@@ -514,8 +514,55 @@ fn short_sides_reduce_smoothing_before_radius() {
             .expect("fillet")
     });
     let shape = fillet_shape(&mut fixture, &selection);
-    assert!(close(shape.radius, 9.0, 1e-9), "{shape:?}");
+    assert!(close(shape.radius, 18.0, 1e-9), "{shape:?}");
     assert!(close(shape.smoothing, 0.0, 1e-9), "{shape:?}");
+}
+
+#[test]
+fn corners_rounded_together_share_a_side_and_a_lone_corner_takes_most_of_it() {
+    let mut fixture = Fixture::new();
+    fixture.edit(|draft| rectangle(draft, Rect::new(0.0, 0.0, 200.0, 20.0)));
+    let (first, second) = (
+        point_at(&fixture, Point::ORIGIN),
+        point_at(&fixture, Point::new(0.0, 20.0)),
+    );
+    // Alone, the first corner may take 18 of the 20 units between the two.
+    let lone = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_to_radius(&[first], 30.0, 0.0)
+            .unwrap()
+            .expect("fillet")
+    });
+    let shape = fillet_shape(&mut fixture, &lone);
+    assert!(close(shape.radius, 18.0, 1e-9), "{shape:?}");
+    assert!(shape.limited, "{shape:?}");
+
+    // Its neighbour then finds no room left beside it and stays sharp and selected.
+    fixture.edit(|draft| {
+        assert!(
+            draft
+                .round_selected_corners_to_radius(&[second], 30.0, 0.0)
+                .unwrap()
+                .is_none(),
+            "the side is taken"
+        );
+    });
+
+    // Rounded together, each takes 9 units, whichever came first.
+    let mut both = lone.clone();
+    both.push(second);
+    let selection = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_to_radius(&both, 30.0, 0.0)
+            .unwrap()
+            .expect("fillets")
+    });
+    let shapes = fixture.edit(|draft| draft.selected_fillet_shapes(&selection));
+    assert_eq!(shapes.len(), 2, "{shapes:?}");
+    for shape in shapes {
+        assert!(close(shape.radius, 9.0, 1e-9), "{shape:?}");
+        assert!(shape.limited, "{shape:?}");
+    }
 }
 
 #[test]
@@ -1864,27 +1911,27 @@ fn concentric_rounding_keeps_the_stroke_width_where_short_sides_limit_the_outer_
     let (outer, inner) = short_l_shaped_stroke(&mut fixture, 80.0);
     let report = fixture.edit(|draft| {
         draft
-            .round_selected_corners_concentric(&[outer, inner], 40.0, 0.0)
+            .round_selected_corners_concentric(&[outer, inner], 70.0, 0.0)
             .unwrap()
             .expect("concentric fillets")
     });
     assert_eq!(report.concentric_pairs, 1, "{report:?}");
-    // The outer sides allow a radius of 36, so the inner fillet takes 36 - 18 and not the 27.9
+    // The outer sides allow a radius of 72, so the inner fillet takes 72 - 18 and not the 55.8
     // its own sides would allow.
     let annotations = annotations_by_radius(&mut fixture);
     let [(inner_middle, inner_shape), (outer_middle, outer_shape)] =
         [annotations[0], annotations[1]];
-    assert!(close(inner_shape.radius, 18.0, 1e-9), "{inner_shape:?}");
-    assert!(close(outer_shape.radius, 36.0, 1e-9), "{outer_shape:?}");
+    assert!(close(inner_shape.radius, 54.0, 1e-9), "{inner_shape:?}");
+    assert!(close(outer_shape.radius, 72.0, 1e-9), "{outer_shape:?}");
     assert!(
         close(inner_middle.distance(outer_middle), 18.0, 1e-9),
         "the stroke is as wide in the bend as on its legs"
     );
-    for (middle, radius) in [(inner_middle, 18.0), (outer_middle, 36.0)] {
+    for (middle, radius) in [(inner_middle, 54.0), (outer_middle, 72.0)] {
         let centre = middle + Vec2::new(1.0, 1.0) * (radius / 2.0_f64.sqrt());
-        assert!(centre.distance(Point::new(36.0, 36.0)) < 1e-9, "{centre:?}");
+        assert!(centre.distance(Point::new(72.0, 72.0)) < 1e-9, "{centre:?}");
     }
-    // The Radius field may keep showing 40, because the bend holds the inner fillet below it.
+    // The Radius field may keep showing 70, because the bend holds the inner fillet below it.
     let shapes = fixture.edit(|draft| draft.selected_concentric_fillet_shapes(&report.selection));
     assert_eq!(shapes.len(), 1, "{shapes:?}");
     assert!(shapes[0].limited, "{shapes:?}");
@@ -1892,7 +1939,7 @@ fn concentric_rounding_keeps_the_stroke_width_where_short_sides_limit_the_outer_
     fixture.edit(|draft| {
         assert!(
             draft
-                .round_selected_corners_concentric(&report.selection, 40.0, 0.0)
+                .round_selected_corners_concentric(&report.selection, 70.0, 0.0)
                 .unwrap()
                 .is_none(),
             "rounding again changes nothing"
@@ -1906,20 +1953,20 @@ fn concentric_smoothing_shrinks_before_the_radius_where_the_outer_sides_are_shor
     let (outer, inner) = short_l_shaped_stroke(&mut fixture, 80.0);
     fixture.edit(|draft| {
         draft
-            .round_selected_corners_concentric(&[outer, inner], 10.0, 1.0)
+            .round_selected_corners_concentric(&[outer, inner], 30.0, 1.0)
             .unwrap()
             .expect("concentric fillets")
     });
-    // The outer ends may lie 36 units from the outer corner, which is 18 from the inner one.
-    for position in [(36.0, 18.0), (18.0, 36.0), (36.0, 0.0), (0.0, 36.0)] {
+    // The outer ends may lie 72 units from the outer corner, which is 54 from the inner one.
+    for position in [(72.0, 18.0), (18.0, 72.0), (72.0, 0.0), (0.0, 72.0)] {
         point_at(&fixture, Point::new(position.0, position.1));
     }
     let annotations = annotations_by_radius(&mut fixture);
     let [(inner_middle, inner_shape), (outer_middle, outer_shape)] =
         [annotations[0], annotations[1]];
-    assert!(close(inner_shape.radius, 10.0, 1e-9), "{inner_shape:?}");
+    assert!(close(inner_shape.radius, 30.0, 1e-9), "{inner_shape:?}");
     assert!(close(inner_shape.smoothing, 0.8, 1e-9), "{inner_shape:?}");
-    assert!(close(outer_shape.radius, 28.0, 1e-9), "{outer_shape:?}");
+    assert!(close(outer_shape.radius, 48.0, 1e-9), "{outer_shape:?}");
     assert!(close(inner_middle.distance(outer_middle), 18.0, 1e-9));
     assert_eq!(concentric_flags(&mut fixture), [true, true]);
 }
@@ -1928,7 +1975,7 @@ fn concentric_smoothing_shrinks_before_the_radius_where_the_outer_sides_are_shor
 fn concentric_rounding_turns_around_a_sharp_inner_corner_in_a_tight_bend() {
     let mut fixture = Fixture::new();
     // The outer sides allow a radius of 18.45, which leaves no room for an inner fillet.
-    let (outer, inner) = short_l_shaped_stroke(&mut fixture, 41.0);
+    let (outer, inner) = short_l_shaped_stroke(&mut fixture, 20.5);
     let report = fixture.edit(|draft| {
         draft
             .round_selected_corners_concentric(&[outer, inner], 40.0, 0.5)
@@ -1936,7 +1983,12 @@ fn concentric_rounding_turns_around_a_sharp_inner_corner_in_a_tight_bend() {
             .expect("an outer fillet")
     });
     assert_eq!(report.concentric_pairs, 1, "{report:?}");
-    point_at(&fixture, Point::new(18.0, 18.0));
+    assert_eq!(report.tight_pairs, 0, "{report:?}");
+    assert_eq!(point_at(&fixture, Point::new(18.0, 18.0)), inner);
+    assert!(
+        report.selection.contains(&inner),
+        "the sharp inner corner stays selected"
+    );
     let annotations = annotations_by_radius(&mut fixture);
     assert_eq!(annotations.len(), 1, "{annotations:?}");
     let (middle, shape) = annotations[0];
@@ -1948,12 +2000,35 @@ fn concentric_rounding_turns_around_a_sharp_inner_corner_in_a_tight_bend() {
 }
 
 #[test]
+fn a_bend_too_tight_for_any_concentric_fillet_is_reported_and_not_counted() {
+    let mut fixture = Fixture::new();
+    // The outer sides allow a radius of 17.1, less than the stroke is wide.
+    let (outer, inner) = short_l_shaped_stroke(&mut fixture, 19.0);
+    let report = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_concentric(&[outer, inner], 40.0, 0.0)
+            .unwrap()
+            .expect("an outer fillet")
+    });
+    assert_eq!(report.concentric_pairs, 0, "{report:?}");
+    assert_eq!(report.tight_pairs, 1, "{report:?}");
+    assert!(report.selection.contains(&inner), "{report:?}");
+    let annotations = annotations_by_radius(&mut fixture);
+    assert_eq!(annotations.len(), 1, "{annotations:?}");
+    assert!(
+        close(annotations[0].1.radius, 17.1, 1e-9),
+        "{annotations:?}"
+    );
+    assert_eq!(concentric_flags(&mut fixture), [false]);
+}
+
+#[test]
 fn fillets_that_their_sides_limited_separately_do_not_count_as_concentric() {
     let mut fixture = Fixture::new();
     let (outer, inner) = short_l_shaped_stroke(&mut fixture, 80.0);
     let selection = fixture.edit(|draft| {
         draft
-            .round_selected_corners_to_radius(&[outer, inner], 40.0, 0.0)
+            .round_selected_corners_to_radius(&[outer, inner], 70.0, 0.0)
             .unwrap()
             .expect("independent fillets")
     });
@@ -1962,16 +2037,83 @@ fn fillets_that_their_sides_limited_separately_do_not_count_as_concentric() {
         .map(|(_, shape)| shape.radius)
         .collect();
     assert!(
-        close(radii[0], 27.9, 1e-9) && close(radii[1], 36.0, 1e-9),
+        close(radii[0], 55.8, 1e-9) && close(radii[1], 70.0, 1e-9),
         "{radii:?}"
     );
     assert_eq!(concentric_flags(&mut fixture), [false, false]);
     // Concentric rounding then brings the inner fillet down to the outer one's centre.
     fixture.edit(|draft| {
         draft
-            .round_selected_corners_concentric(&selection, 40.0, 0.0)
+            .round_selected_corners_concentric(&selection, 70.0, 0.0)
             .unwrap()
             .expect("concentric fillets")
     });
     assert_eq!(concentric_flags(&mut fixture), [true, true]);
+}
+
+#[test]
+fn concentric_rounding_pairs_the_bend_of_a_tapering_stroke() {
+    // An arrow head whose notch runs about five degrees steeper than its lower edge.
+    let (tip, top, notch, bend) = ((0.0, 0.0), (60.0, 58.0), (110.0, 0.0), (84.0, -80.0));
+    let mut fixture = Fixture::new();
+    fixture.edit(|draft| {
+        polygon(
+            draft,
+            &[tip, top, notch, (200.0, 0.0), (200.0, -80.0), bend],
+        )
+    });
+    let point = |(x, y): (f64, f64)| Point::new(x, y);
+    let (inner, outer) = (
+        point_at(&fixture, point(notch)),
+        point_at(&fixture, point(bend)),
+    );
+    let report = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_concentric(&[inner, outer], 12.0, 0.0)
+            .unwrap()
+            .expect("concentric fillets")
+    });
+    assert_eq!(report.concentric_pairs, 1, "{report:?}");
+    assert_eq!(report.mismatched_pairs, 1, "{report:?}");
+    let annotations = annotations_by_radius(&mut fixture);
+    assert_eq!(annotations.len(), 2, "{annotations:?}");
+    assert!(
+        close(annotations[0].1.radius, 12.0, 1e-9),
+        "{annotations:?}"
+    );
+    assert!(annotations[1].1.radius > 40.0, "{annotations:?}");
+    assert_eq!(concentric_flags(&mut fixture), [true, true]);
+
+    // The outer fillet touches each of its lines at the point nearest to the inner centre.
+    let positions: HashMap<_, _> = fixture.points().into_iter().collect();
+    let ends: Vec<Point> = report.selection.iter().map(|id| positions[id]).collect();
+    let unit = |from: Point, to: Point| (to - from).normalize();
+    let (along_notch, along_top) = (
+        unit(point(notch), point(top)),
+        unit(point(notch), Point::new(200.0, 0.0)),
+    );
+    let inner_end = ends
+        .iter()
+        .find(|end| end.y == 0.0)
+        .expect("the inner fillet ends on the top edge");
+    let tangent_offset = inner_end.distance(point(notch));
+    let centre = point(notch)
+        + (along_notch + along_top) * (tangent_offset / (1.0 + along_notch.dot(along_top)));
+    let on_bottom = ends
+        .iter()
+        .find(|end| end.y == -80.0)
+        .expect("the outer fillet ends on the bottom edge");
+    assert!(
+        close(on_bottom.x, centre.x, 1e-6),
+        "{on_bottom:?} {centre:?}"
+    );
+    let along_lower = unit(point(bend), point(tip));
+    let on_lower = ends
+        .iter()
+        .find(|end| end.y < 0.0 && end.y > -80.0)
+        .expect("the outer fillet ends on the lower edge");
+    assert!(
+        (*on_lower - centre).dot(along_lower).abs() < 1e-6,
+        "{on_lower:?} {centre:?}"
+    );
 }
