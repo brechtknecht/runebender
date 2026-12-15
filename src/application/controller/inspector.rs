@@ -16,6 +16,7 @@ use runebender::font::CanonicalSourceMetadataSnapshot;
 use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
 #[cfg(test)]
 use runebender::font::history::HistoryDirection;
+use runebender::font::model::glyph_metadata::CanvasMode;
 use runebender::outline::glyph_paths::round_units;
 use std::sync::Arc;
 
@@ -195,6 +196,7 @@ impl Workspace {
             incompatible: self.font.glyph_is_incompatible(&self.session.glyph_name),
             vertical_metrics,
             cjkv_em_box,
+            icon_canvas: self.canvas_mode() == CanvasMode::Icon,
         }
     }
 
@@ -843,6 +845,62 @@ impl Workspace {
         sess.set_mark(label.as_deref());
         self.session = Arc::new(sess);
         self.refresh_open_glyph();
+    }
+
+    /// The canvas the open glyph is drawn on.
+    ///
+    /// The edited layer's own setting wins.
+    /// A layer without one follows the glyph in the default source, so a glyph switched to
+    /// the icon canvas there stays an icon in every master.
+    pub(crate) fn canvas_mode(&self) -> CanvasMode {
+        self.session
+            .current_layer()
+            .and_then(|layer| layer.canvas_mode())
+            .unwrap_or_else(|| self.inherited_canvas_mode())
+    }
+
+    /// The canvas the open glyph's default-source layer sets, for layers that set none.
+    fn inherited_canvas_mode(&self) -> CanvasMode {
+        let Some(address) = self.session.canonical_address() else {
+            return CanvasMode::Type;
+        };
+        let default_layer = self
+            .font
+            .project
+            .source_id(self.font.project.default_source_index())
+            .and_then(|id| self.font.project.document_source(id))
+            .map(|source| source.default_layer());
+        match default_layer {
+            Some(layer) if layer != address.layer => self
+                .font
+                .project
+                .document_layer(&address.glyph, &layer)
+                .and_then(|layer| layer.canvas_mode())
+                .unwrap_or_default(),
+            _ => CanvasMode::Type,
+        }
+    }
+
+    /// Draw the open glyph on the icon canvas or the type canvas.
+    ///
+    /// The setting is stored in the edited layer's lib as display metadata, so it is saved
+    /// and undone with the glyph and never reaches the compiled font.
+    /// A choice that matches what the layer would inherit removes the key instead.
+    pub(crate) fn set_icon_canvas(&mut self, icon: bool) {
+        if !matches!(self.mode, Mode::Editor(_)) {
+            return;
+        }
+        let mode = if icon {
+            CanvasMode::Icon
+        } else {
+            CanvasMode::Type
+        };
+        let stored = (mode != self.inherited_canvas_mode()).then_some(mode);
+        let mut sess = (*self.session).clone();
+        if sess.set_canvas_mode(stored) {
+            self.session = Arc::new(sess);
+            self.refresh_open_glyph();
+        }
     }
 
     pub(crate) fn set_advance_from_buf(&mut self, v: String) {

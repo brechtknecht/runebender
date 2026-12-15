@@ -2526,6 +2526,16 @@ impl Session {
         runebender::analysis::measure::colored_strokes(&self.paths())
     }
 
+    /// Store or clear the edited layer's canvas mode as one undoable edit.
+    pub(crate) fn set_canvas_mode(
+        &mut self,
+        mode: Option<runebender::font::model::glyph_metadata::CanvasMode>,
+    ) -> bool {
+        self.stage_canonical_edit("set glyph canvas", move |draft| {
+            Ok(draft.set_canvas_mode(mode))
+        })
+    }
+
     pub(crate) fn set_mark(&mut self, label: Option<&str>) {
         let (label, color) = semantic_mark(label);
         let _ =

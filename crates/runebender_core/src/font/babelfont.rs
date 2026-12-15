@@ -39,9 +39,9 @@ use babelfont::{Anchor, Component, Layer, Node, NodeType, Shape};
 use kurbo::ParamCurve;
 
 use super::model::glyph_metadata::{
-    COMPOSITION_RECIPE_KEY, ComponentAlignment, LEFT_METRICS_KEY, MARK_COLOR_KEY, MARK_LABEL_KEY,
-    METABALLS_KEY, MarkColor, Metaballs, MetricsFormula, RIGHT_METRICS_KEY, WIDTH_METRICS_KEY,
-    parse_metrics_key,
+    CANVAS_MODE_KEY, COMPOSITION_RECIPE_KEY, CanvasMode, ComponentAlignment, LEFT_METRICS_KEY,
+    MARK_COLOR_KEY, MARK_LABEL_KEY, METABALLS_KEY, MarkColor, Metaballs, MetricsFormula,
+    RIGHT_METRICS_KEY, WIDTH_METRICS_KEY, parse_metrics_key,
 };
 use super::model::smart_components::{
     SmartComponentAxes, SmartComponentPole, SmartComponentValues,

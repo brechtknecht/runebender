@@ -169,6 +169,8 @@ pub(crate) struct Underlay {
     pub vertical_metrics: Option<(f64, Option<f64>)>,
     /// Show the CJKV em-box and ICF optical reference guides on the edit canvas.
     pub cjkv_em_box: bool,
+    /// Draw the symbol template in place of the typographic metric frame.
+    pub icon_canvas: bool,
 }
 
 /// A decoded picture and where it sits on the canvas.
