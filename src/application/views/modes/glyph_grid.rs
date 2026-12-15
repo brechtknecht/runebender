@@ -7,7 +7,7 @@
 //! cells into one scene, not a widget per cell. It owns scroll offset and
 //! selection, and reports open/select events to the app.
 
-use crate::application::state::workspace::{AxisPreviewState, GridPreview};
+use crate::application::state::workspace::{AxisPreviewState, GridPreview, GridScrollMemory};
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -469,6 +469,11 @@ pub(crate) struct GridWidget {
     multi: Arc<std::collections::HashSet<usize>>,
     preview: Option<Arc<GridPreview>>,
     visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
+    /// Where this grid records its viewport so a rebuilt grid can return to it.
+    scroll_memory: Option<Arc<GridScrollMemory>>,
+    /// A freshly built grid restores its remembered viewport and reveals the
+    /// selection at its first real layout, when the row geometry is known.
+    restore_viewport: bool,
     scroll: f64,
     /// Unconsumed logical-pixel travel from a high-resolution trackpad.
     ///
@@ -889,20 +894,57 @@ impl GridWidget {
         self.selected = Some(index);
         self.multi = Arc::default();
 
+        self.reveal_position(target);
+        Some(index)
+    }
+
+    /// Scroll the fewest whole rows that bring the cell at a display position fully into view.
+    fn reveal_position(&mut self, position: usize) {
         let rows = self.packed();
         if let Some(row) = rows
             .iter()
-            .position(|packed| packed.iter().any(|(cell, _)| *cell == target))
+            .position(|packed| packed.iter().any(|(cell, _)| *cell == position))
         {
             let first = self.scroll_row();
-            let visible = self.visible_rows();
+            let visible = self.visible_rows().max(1);
             if row < first {
                 self.set_scroll_row(row, rows.len());
             } else if row >= first + visible {
                 self.set_scroll_row(row + 1 - visible, rows.len());
             }
         }
-        Some(index)
+    }
+
+    /// Return a rebuilt grid to its remembered first cell, then keep the selection in view.
+    ///
+    /// Opening a glyph replaces the overview with the editor, so coming back builds
+    /// a new grid that would otherwise start at the top.
+    fn restore_remembered_viewport(&mut self) {
+        let rows = self.packed();
+        if let Some(memory) = &self.scroll_memory {
+            let first = memory.get();
+            if let Some(row) = rows
+                .iter()
+                .position(|packed| packed.iter().any(|(cell, _)| *cell >= first))
+            {
+                self.set_scroll_row(row, rows.len());
+            }
+        }
+        if let Some(position) = self
+            .selected
+            .and_then(|selected| self.cells.iter().position(|cell| cell.index == selected))
+        {
+            self.reveal_position(position);
+        }
+    }
+
+    /// Record the first visible cell for the next grid built over the same memory.
+    fn remember_viewport(&self, first_visible: usize) {
+        if let Some(memory) = &self.scroll_memory
+            && !self.restore_viewport
+        {
+            memory.set(first_visible);
+        }
     }
 }
 
@@ -972,6 +1014,10 @@ impl Widget for GridWidget {
         let scroll_row = self.scroll_row();
         self.size = size;
         self.set_scroll_row(scroll_row, self.packed().len());
+        if self.restore_viewport && size.height > 0.0 && size.width > 0.0 {
+            self.restore_remembered_viewport();
+            self.restore_viewport = false;
+        }
         let visible = self.visible_access_cells();
         if visible.len() != self.access_cells.len()
             || visible.iter().any(|cell| {
@@ -1027,6 +1073,11 @@ impl Widget for GridWidget {
         // Pixel rounding can leave room for the top edge of another row in
         // the bottom gutter. Only complete fitted rows belong to this viewport.
         let visible = self.visible_row_range();
+        self.remember_viewport(
+            rows.get(visible.start)
+                .and_then(|row| row.first())
+                .map_or(0, |&(position, _)| position),
+        );
         if let Some(hint) = &self.visible_hint {
             let first = rows
                 .get(visible.start)
@@ -1542,6 +1593,7 @@ pub(crate) struct GridView<F> {
     multi: Arc<std::collections::HashSet<usize>>,
     preview: Option<Arc<GridPreview>>,
     visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
+    scroll_memory: Option<Arc<GridScrollMemory>>,
     on_event: F,
 }
 
@@ -1554,6 +1606,12 @@ impl<F> GridView<F> {
             .as_ref()
             .filter(|p| p.revision == revision)
             .cloned();
+        self
+    }
+
+    /// Keep the viewport in `memory`, so a grid rebuilt after the editor returns to it.
+    pub(crate) fn remember_scroll(mut self, memory: &Arc<GridScrollMemory>) -> Self {
+        self.scroll_memory = Some(memory.clone());
         self
     }
 }
@@ -1577,6 +1635,7 @@ where
         multi,
         preview: None,
         visible_hint: None,
+        scroll_memory: None,
         on_event,
     }
 }
@@ -1598,6 +1657,8 @@ where
             multi: self.multi.clone(),
             preview: self.preview.clone(),
             visible_hint: self.visible_hint.clone(),
+            scroll_memory: self.scroll_memory.clone(),
+            restore_viewport: true,
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
             size: Size::ZERO,
@@ -1643,6 +1704,7 @@ where
             changed = true;
         }
         element.widget.visible_hint = self.visible_hint.clone();
+        element.widget.scroll_memory = self.scroll_memory.clone();
         if self.preview.as_ref().map(Arc::as_ptr) != prev.preview.as_ref().map(Arc::as_ptr) {
             element.widget.preview = self.preview.clone();
             element.ctx.request_render();
@@ -1751,6 +1813,8 @@ mod thumbnail_tests {
             multi: Arc::default(),
             preview: None,
             visible_hint: None,
+            scroll_memory: None,
+            restore_viewport: false,
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
             size: Size::new(246.0, 538.0),
@@ -2130,6 +2194,65 @@ mod thumbnail_tests {
             harness.edit_root_widget(|root| root.widget.scroll),
             pitch,
             "a routine Xilem rebuild must not snap the trackpad viewport to the top"
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_grid_returns_to_its_remembered_viewport_and_keeps_the_selection_visible() {
+        use masonry::core::NewWidget;
+        use masonry_testing::TestHarness;
+
+        let memory = Arc::new(GridScrollMemory::default());
+        let build = |selected: Option<usize>| {
+            let mut widget = rail();
+            widget.scroll_memory = Some(memory.clone());
+            widget.restore_viewport = true;
+            widget.selected = selected;
+            TestHarness::create_with_size(
+                crate::application::views::default_property_set(),
+                NewWidget::new(widget),
+                (246, 538),
+            )
+        };
+
+        // Scroll the first grid down, and let it paint so it records where it is.
+        let mut first = build(None);
+        let _ = first.render();
+        first.edit_root_widget(|mut root| {
+            let rows = root.widget.packed().len();
+            root.widget.set_scroll_row(6, rows);
+            root.ctx.request_render();
+        });
+        let _ = first.render();
+        let pitch = first.edit_root_widget(|root| root.widget.row_pitch());
+        let remembered = memory.get();
+        assert_eq!(
+            remembered, 30,
+            "row 6 of a five-column rail starts at cell 30"
+        );
+        drop(first);
+
+        // A grid built over the same memory, as after closing the editor, starts there.
+        let mut back = build(Some(remembered + 2));
+        let _ = back.render();
+        assert_eq!(
+            back.edit_root_widget(|root| root.widget.scroll),
+            6.0 * pitch
+        );
+        assert_eq!(memory.get(), remembered);
+
+        // A selection outside the remembered rows is revealed instead.
+        let mut moved = build(Some(99));
+        let _ = moved.render();
+        let (scroll, max) = moved.edit_root_widget(|root| {
+            (
+                root.widget.scroll,
+                root.widget.max_scroll(root.widget.packed().len()),
+            )
+        });
+        assert_eq!(
+            scroll, max,
+            "the last glyph's row is the bottom of the viewport"
         );
     }
 
