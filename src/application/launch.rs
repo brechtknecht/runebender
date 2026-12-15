@@ -9,6 +9,7 @@ use crate::application::services::screenshot;
 use crate::application::state::workspace::AppState;
 use crate::application::views::render::root_logic;
 use crate::application::views::{UI_FONT, default_property_set};
+use crate::application::widgets::input_typography::step_focused_number;
 use crate::application::widgets::shortcuts::PickerKey;
 use masonry::core::{ErasedAction, WidgetId};
 use masonry_winit::app::{
@@ -244,6 +245,24 @@ fn native_picker_key(
     PickerKey::for_key(text, mods, primary)
 }
 
+/// How far an arrow key moves the number in a focused number field: 1, or 10 with Shift.
+fn number_step_key(
+    key: &winit::keyboard::Key,
+    modifiers: winit::keyboard::ModifiersState,
+) -> Option<f64> {
+    use winit::keyboard::{Key, NamedKey};
+
+    if modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
+        return None;
+    }
+    let direction = match key {
+        Key::Named(NamedKey::ArrowUp) => 1.0,
+        Key::Named(NamedKey::ArrowDown) => -1.0,
+        _ => return None,
+    };
+    Some(direction * if modifiers.shift_key() { 10.0 } else { 1.0 })
+}
+
 impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.state.handle_resumed(event_loop, &mut self.driver);
@@ -273,6 +292,21 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
                 .any(|root| command.handle(root))
         {
             return;
+        }
+        // The focused text area would consume the arrow before any ancestor sees it.
+        let mut event = event;
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state.is_pressed()
+            && let Some(delta) = number_step_key(&key.logical_key, self.modifiers)
+            && self
+                .state
+                .roots()
+                .filter(|root| root.get_layer_root(0).ctx().is_window_focused())
+                .any(|root| step_focused_number(root, delta))
+        {
+            // The field already took the key. An unchanged modifier report lets Masonry deliver
+            // the field's actions without passing the arrow on.
+            event = WindowEvent::ModifiersChanged(self.modifiers.into());
         }
         let started = frame_times::start();
         // The name of the event and whether the user caused it; `None` for a redraw.

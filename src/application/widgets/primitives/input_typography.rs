@@ -6,17 +6,24 @@
 //! The pinned Xilem `TextInput` view rebuilds `ContentColor` on its outer input,
 //! although Masonry reads that property from the inner `TextArea`.
 //! Bridge that update here without replacing the editor or its selection and focus.
+//!
+//! The wrapper also gives every field two habits of number fields in design tools.
+//! A field that takes focus from the keyboard selects its whole text, so typing replaces it.
+//! A field with a [`NumberStep`] changes its number with Arrow Up and Arrow Down.
 
 use masonry::accesskit::{Node, Role};
+use masonry::app::RenderRoot;
+use masonry::core::keyboard::{Key, KeyState, KeyboardEvent, NamedKey};
 use masonry::core::{
-    AccessCtx, ChildrenIds, LayoutCtx, MeasureCtx, PaintCtx, PropertiesMut, PropertiesRef,
-    RegisterCtx, StyleProperty, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
+    AccessCtx, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerEvent,
+    PropertiesMut, PropertiesRef, RegisterCtx, StyleProperty, TextEvent, Update, UpdateCtx, Widget,
+    WidgetId, WidgetMut, WidgetPod, WidgetRef,
 };
 use masonry::kurbo::{Axis, Point, Size};
 use masonry::layout::{LenReq, Length};
 use masonry::peniko::Color;
 use masonry::properties::ContentColor;
-use masonry::widgets::{Label, TextInput};
+use masonry::widgets::{Label, TextArea, TextInput};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
@@ -49,7 +56,7 @@ fn style_input(
     size: f32,
     name: Option<&'static str>,
 ) {
-    masonry::widgets::TextArea::insert_style(
+    TextArea::insert_style(
         &mut TextInput::text_mut(&mut input),
         crate::application::design::typography::tabular_numerals(),
     );
@@ -61,11 +68,133 @@ fn style_input(
 }
 
 fn size_input(mut input: WidgetMut<'_, TextInput>, size: f32) {
-    masonry::widgets::TextArea::insert_style(
+    TextArea::insert_style(
         &mut TextInput::text_mut(&mut input),
         StyleProperty::FontSize(size),
     );
     style_placeholder(input, size);
+}
+
+/// How Arrow Up and Arrow Down change the number in a field.
+///
+/// A plain arrow changes the number by 1 and Shift makes that 10, as in Figma. The new number
+/// is committed as if the person had typed it and pressed Enter. Text after the number, such
+/// as a percent sign, stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct NumberStep {
+    /// The smallest number the arrows reach.
+    pub(crate) min: Option<f64>,
+    /// The largest number the arrows reach.
+    pub(crate) max: Option<f64>,
+}
+
+impl NumberStep {
+    /// The field text after adding `delta` to its number, or `None` when it holds no number.
+    fn stepped(self, text: &str, delta: f64) -> Option<String> {
+        let trimmed = text.trim();
+        let digits = trimmed.trim_end_matches(|c: char| !(c.is_ascii_digit() || c == '.'));
+        let suffix = &trimmed[digits.len()..];
+        let value = digits.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
+        let mut next = value + delta;
+        if let Some(min) = self.min {
+            next = next.max(min);
+        }
+        if let Some(max) = self.max {
+            next = next.min(max);
+        }
+        // Fields show at most one decimal, and adding zero avoids a negative zero.
+        let next = (next * 10.0).round() / 10.0 + 0.0;
+        Some(if next.fract() == 0.0 {
+            format!("{next:.0}{suffix}")
+        } else {
+            format!("{next:.1}{suffix}")
+        })
+    }
+}
+
+/// The widget tree operations that stepping a number needs, so that tests can run it too.
+trait StepHost {
+    fn focused(&self) -> Option<WidgetId>;
+    /// The text of the editable text area with this id.
+    fn text_of(&self, id: WidgetId) -> Option<String>;
+    /// The step of the field that holds the text area with this id.
+    fn step_for(&self, id: WidgetId) -> Option<NumberStep>;
+    fn select_all(&mut self, id: WidgetId, length: usize);
+    fn text_event(&mut self, event: TextEvent);
+}
+
+impl StepHost for RenderRoot {
+    fn focused(&self) -> Option<WidgetId> {
+        self.focused_widget()
+    }
+    fn text_of(&self, id: WidgetId) -> Option<String> {
+        text_of(self.get_widget(id)?)
+    }
+    fn step_for(&self, id: WidgetId) -> Option<NumberStep> {
+        step_of(self.get_layer_root(0), id)
+    }
+    fn select_all(&mut self, id: WidgetId, length: usize) {
+        if self.get_widget(id).is_some() {
+            self.edit_widget(id, |mut widget| {
+                TextArea::select_byte_range(&mut widget.downcast::<TextArea<true>>(), 0, length);
+            });
+        }
+    }
+    fn text_event(&mut self, event: TextEvent) {
+        self.handle_text_event(event);
+    }
+}
+
+fn text_of(widget: WidgetRef<'_, dyn Widget>) -> Option<String> {
+    Some(widget.downcast::<TextArea<true>>()?.text().to_string())
+}
+
+/// Change the number in the focused field by `delta`, if that field steps with the arrow keys.
+///
+/// Returns whether the key was used. The stock text area consumes arrow keys before any
+/// ancestor sees them, so the window calls this before it dispatches the key.
+pub(crate) fn step_focused_number(root: &mut RenderRoot, delta: f64) -> bool {
+    step_focused(root, delta)
+}
+
+fn step_focused(host: &mut impl StepHost, delta: f64) -> bool {
+    let Some(focused) = host.focused() else {
+        return false;
+    };
+    let Some(text) = host.text_of(focused) else {
+        return false;
+    };
+    let Some(next) = host
+        .step_for(focused)
+        .and_then(|step| step.stepped(&text, delta))
+    else {
+        return false;
+    };
+    // Replacing the selection and pressing Enter reports the change as typing would.
+    host.select_all(focused, text.len());
+    host.text_event(TextEvent::ClipboardPaste(next.clone()));
+    host.text_event(TextEvent::Keyboard(KeyboardEvent {
+        state: KeyState::Down,
+        key: Key::Named(NamedKey::Enter),
+        ..Default::default()
+    }));
+    // The new number stays selected, so that the next arrow or a typed value replaces it.
+    host.select_all(focused, next.len());
+    true
+}
+
+/// The step of the field that holds the `focused` text area, if it has one.
+fn step_of(widget: WidgetRef<'_, dyn Widget>, focused: WidgetId) -> Option<NumberStep> {
+    fn holds(widget: WidgetRef<'_, dyn Widget>, id: WidgetId) -> bool {
+        widget.id() == id || widget.children().into_iter().any(|child| holds(child, id))
+    }
+    if let Some(field) = widget.downcast::<InputTypography>() {
+        return field.step.filter(|_| holds(widget, focused));
+    }
+    widget
+        .children()
+        .into_iter()
+        .find_map(|child| step_of(child, focused))
 }
 
 pub(crate) struct InputTypography {
@@ -73,6 +202,11 @@ pub(crate) struct InputTypography {
     text_color: Color,
     size: f32,
     field_name: Option<&'static str>,
+    /// Whether taking focus from the keyboard selects the whole text.
+    select_on_focus: bool,
+    /// Whether the pointer was pressed in the field, so that focus keeps the caret it placed.
+    pointer_focus: bool,
+    step: Option<NumberStep>,
 }
 impl InputTypography {
     fn child_mut<'a>(this: &'a mut WidgetMut<'_, Self>) -> WidgetMut<'a, TextInput> {
@@ -92,6 +226,28 @@ impl Widget for InputTypography {
             ctx.mutate_child_later(&mut self.child, move |input| {
                 style_input(input, text_color, size, name);
             });
+        }
+        match event {
+            Update::ChildFocusChanged(true) if self.select_on_focus && !self.pointer_focus => {
+                ctx.mutate_child_later(&mut self.child, |mut input| {
+                    let mut text = TextInput::text_mut(&mut input);
+                    let length = text.widget.text().to_string().len();
+                    TextArea::select_byte_range(&mut text, 0, length);
+                });
+            }
+            Update::ChildFocusChanged(false) => self.pointer_focus = false,
+            _ => {}
+        }
+    }
+    fn on_pointer_event(
+        &mut self,
+        _: &mut EventCtx<'_>,
+        _: &mut PropertiesMut<'_>,
+        event: &PointerEvent,
+    ) {
+        // The press reaches this wrapper before focus moves, so a click keeps its caret.
+        if matches!(event, PointerEvent::Down(_)) {
+            self.pointer_focus = true;
         }
     }
     fn measure(
@@ -138,6 +294,8 @@ pub(crate) struct InputTypographyView<V> {
     text_color: Color,
     size: f32,
     field_name: Option<&'static str>,
+    select_on_focus: bool,
+    step: Option<NumberStep>,
 }
 pub(crate) fn input_typography<V>(
     input: V,
@@ -148,12 +306,27 @@ pub(crate) fn input_typography<V>(
         text_color: pal.text,
         size: pal.typography.body_size,
         field_name: None,
+        select_on_focus: true,
+        step: None,
     }
 }
 impl<V> InputTypographyView<V> {
     /// Name a stock editable field that already has a visible caption beside it.
     pub(crate) fn field_name(mut self, name: &'static str) -> Self {
         self.field_name = Some(name);
+        self
+    }
+
+    /// Keep the caret where it was when the field takes focus from the keyboard, for fields
+    /// that hold longer writing.
+    pub(crate) fn keep_caret_on_focus(mut self) -> Self {
+        self.select_on_focus = false;
+        self
+    }
+
+    /// Let Arrow Up and Arrow Down change the field's number.
+    pub(crate) fn step(mut self, step: Option<NumberStep>) -> Self {
+        self.step = step;
         self
     }
 }
@@ -172,6 +345,9 @@ where
                 text_color: self.text_color,
                 size: self.size,
                 field_name: self.field_name,
+                select_on_focus: self.select_on_focus,
+                pointer_focus: false,
+                step: self.step,
             }),
             state,
         )
@@ -186,6 +362,8 @@ where
     ) {
         element.widget.text_color = self.text_color;
         element.widget.size = self.size;
+        element.widget.select_on_focus = self.select_on_focus;
+        element.widget.step = self.step;
         if self.field_name != prev.field_name {
             element.widget.field_name = self.field_name;
             element.ctx.request_accessibility_update();
@@ -393,6 +571,131 @@ mod tests {
         }
     }
 
+    impl StepHost for TestHarness<InputTypography> {
+        fn focused(&self) -> Option<WidgetId> {
+            self.focused_widget_id()
+        }
+        fn text_of(&self, id: WidgetId) -> Option<String> {
+            text_of(self.try_get_widget(id)?)
+        }
+        fn step_for(&self, id: WidgetId) -> Option<NumberStep> {
+            step_of(self.get_widget_with_id(self.root_id()), id)
+        }
+        fn select_all(&mut self, id: WidgetId, length: usize) {
+            self.edit_widget_with_id(id, |mut widget| {
+                TextArea::select_byte_range(&mut widget.downcast::<TextArea<true>>(), 0, length);
+            });
+        }
+        fn text_event(&mut self, event: TextEvent) {
+            self.process_text_event(event);
+        }
+    }
+
+    /// A field that holds `contents`, with the id of its text area.
+    fn field(
+        contents: &str,
+        step: Option<NumberStep>,
+    ) -> (TestHarness<InputTypography>, WidgetId) {
+        let mut value = contents.to_owned();
+        let mut ctx = context();
+        let pal = Palette::load("dark");
+        let view = input_typography(
+            crate::application::views::text_input(value.clone(), |value: &mut String, next| {
+                *value = next;
+            })
+            .text_color(pal.text),
+            &pal,
+        )
+        .step(step);
+        let (pod, _) = view.build(&mut ctx, &mut value);
+        let mut harness = TestHarness::create_with_size(
+            crate::application::views::default_property_set(),
+            pod.new_widget,
+            (280, 28),
+        );
+        let text_id = harness.edit_root_widget(|mut wrapper| {
+            let mut input = InputTypography::child_mut(&mut wrapper);
+            TextInput::text_mut(&mut input).id()
+        });
+        (harness, text_id)
+    }
+
+    fn text(harness: &TestHarness<InputTypography>, text_id: WidgetId) -> String {
+        text_of(harness.get_widget_with_id(text_id)).expect("an editable text area")
+    }
+
+    #[test]
+    fn keyboard_focus_selects_the_whole_text_and_a_click_keeps_its_caret() {
+        let (mut harness, text_id) = field("120", None);
+        harness.focus_on(Some(text_id));
+        harness.keyboard_type_chars("7");
+        assert_eq!(
+            text(&harness, text_id),
+            "7",
+            "typing replaces the selected value"
+        );
+
+        let (mut harness, text_id) = field("120", None);
+        harness.mouse_click_on(text_id, None);
+        assert_eq!(harness.focused_widget_id(), Some(text_id));
+        harness.keyboard_type_chars("7");
+        let typed = text(&harness, text_id);
+        assert_eq!(typed.len(), 4, "a click places the caret: {typed}");
+    }
+
+    #[test]
+    fn arrow_keys_step_and_commit_the_number_of_a_stepping_field() {
+        let step = NumberStep {
+            min: Some(0.0),
+            max: Some(100.0),
+        };
+        let (mut harness, text_id) = field("40%", Some(step));
+        harness.focus_on(Some(text_id));
+        while harness.pop_action_erased().is_some() {}
+
+        assert!(step_focused(&mut harness, 1.0));
+        assert_eq!(text(&harness, text_id), "41%");
+        let mut actions = Vec::new();
+        while let Some((action, _)) = harness.pop_action::<masonry::widgets::TextAction>() {
+            actions.push(action);
+        }
+        assert_eq!(
+            actions,
+            [
+                masonry::widgets::TextAction::Changed("41%".into()),
+                masonry::widgets::TextAction::Entered("41%".into()),
+            ],
+            "the step reports the change and commits it"
+        );
+        assert!(step_focused(&mut harness, 10.0));
+        assert_eq!(text(&harness, text_id), "51%");
+        assert!(step_focused(&mut harness, 100.0));
+        assert_eq!(text(&harness, text_id), "100%", "the step stops at its limit");
+        harness.keyboard_type_chars("7");
+        assert_eq!(text(&harness, text_id), "7", "the new number stays selected");
+
+        // A field without a step leaves the arrows to the caret.
+        let (mut harness, text_id) = field("40", None);
+        harness.focus_on(Some(text_id));
+        assert!(!step_focused(&mut harness, 1.0));
+        assert_eq!(text(&harness, text_id), "40");
+    }
+
+    #[test]
+    fn number_steps_keep_units_and_decimals() {
+        let free = NumberStep::default();
+        assert_eq!(free.stepped("25.7", 1.0).as_deref(), Some("26.7"));
+        assert_eq!(free.stepped(" 12 ", -10.0).as_deref(), Some("2"));
+        assert_eq!(free.stepped("3°", -10.0).as_deref(), Some("-7°"));
+        assert_eq!(free.stepped("", 1.0), None);
+        assert_eq!(free.stepped("Mixed", 1.0), None);
+        let floor = NumberStep {
+            min: Some(0.0),
+            max: None,
+        };
+        assert_eq!(floor.stepped("4", -10.0).as_deref(), Some("0"));
+    }
+
     #[test]
     fn placeholder_and_typed_text_have_identical_ink_bounds() {
         let text = TextArea::new_editable("")
@@ -416,6 +719,9 @@ mod tests {
                 text_color: Color::BLACK,
                 size: runebender::ui::theme::Typography::default().body_size,
                 field_name: None,
+                select_on_focus: true,
+                pointer_focus: false,
+                step: None,
             }
             .prepare(),
             (170, 28),
@@ -463,6 +769,9 @@ mod tests {
                 text_color: Color::BLACK,
                 size: runebender::ui::theme::Typography::default().body_size,
                 field_name: None,
+                select_on_focus: true,
+                pointer_focus: false,
+                step: None,
             }
             .prepare(),
             (170, 28),
