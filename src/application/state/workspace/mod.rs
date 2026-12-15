@@ -505,6 +505,28 @@ impl VisibleCellsHint {
     }
 }
 
+/// Where the overview grid was scrolled, kept while the editor replaces it.
+///
+/// The overview widget is torn down when a glyph opens and built afresh on return.
+/// It records the display position of its first visible cell here, rather than a pixel offset,
+/// so the viewport survives a different window or cell size in the meantime.
+#[derive(Default)]
+pub(crate) struct GridScrollMemory {
+    first_visible: std::sync::atomic::AtomicUsize,
+}
+
+impl GridScrollMemory {
+    pub(crate) fn set(&self, position: usize) {
+        self.first_visible
+            .store(position, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> usize {
+        self.first_visible
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Coalesced preview-outline refresh state for axis drags and background catch-up.
 #[derive(Default)]
 pub(crate) struct AxisPreviewState {
@@ -589,6 +611,8 @@ pub(crate) struct Workspace {
     pub(crate) masters_map_axes: [usize; 2],
     /// Coalesced preview-outline refresh state for axis drags.
     pub(crate) axis_preview: AxisPreviewState,
+    /// The overview grid's viewport while a glyph is open in the editor.
+    pub(crate) overview_scroll: Arc<GridScrollMemory>,
     /// Writing direction for the text tool, or `None` for automatic.
     /// The chips that set it are in the title bar, which is why this is
     /// application state and not the buffer's.

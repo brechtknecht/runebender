@@ -344,6 +344,7 @@ impl Workspace {
             masters_map: true,
             masters_map_axes: [0, 1],
             axis_preview: crate::application::state::workspace::AxisPreviewState::default(),
+            overview_scroll: Arc::default(),
             text_dir: None,
             text_feature_overrides: options
                 .text_features_disabled
