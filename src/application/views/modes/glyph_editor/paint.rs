@@ -582,6 +582,11 @@ impl EditorWidget {
 
     /// Paint the metric lines of the active glyph frame.
     fn paint_metric_frame(&self, painter: &mut Painter<'_>, pal: &Palette) {
+        // An icon keeps its baseline, cap height and advance under a symbol template.
+        if self.underlay.icon_canvas && !self.session.neural {
+            self.paint_icon_frame(painter, pal);
+            return;
+        }
         let m = &self.session.metrics;
         // Inside a component, the frame is the composite's: its sort, its advance.
         let frame_affine = self.sort_affine();

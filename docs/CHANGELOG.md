@@ -9,6 +9,9 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Added
 
+- **Icon Canvas** in the editor's Glyph section draws a glyph on a symbol template instead of the typographic frame.
+  Medium, small and large scale boxes centre on the cap-height midline, a box shows the drawing's size and side margins, and the baseline, cap height and advance stay visible.
+  The setting is stored per glyph under `com.runebender.canvasMode`, and masters without their own setting follow the default master; the compiled font does not change.
 - The browser demo opens the full Virtua Grotesk designspace, including Regular, Bold, OpenType features, and the source license.
 - The browser renderer can switch from WebGPU to WebGL2 after an edit and preserve the selection and undo history.
   Canvas2D provides a further fallback.

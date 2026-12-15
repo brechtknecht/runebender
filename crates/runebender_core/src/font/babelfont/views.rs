@@ -72,6 +72,14 @@ impl<'a> LayerView<'a> {
         parse_mark_color(self.preserved.mark_color.as_ref())
     }
 
+    /// The editor canvas stored on this layer, if the source names one this version knows.
+    pub fn canvas_mode(self) -> Option<CanvasMode> {
+        match self.preserved.lib.get(CANVAS_MODE_KEY) {
+            Some(plist::Value::String(value)) => CanvasMode::from_source(value),
+            _ => None,
+        }
+    }
+
     /// The exact semantic mark label, if the source stores a valid string.
     pub fn mark_label(self) -> Result<Option<&'a str>, DocumentEditError> {
         match self.preserved.lib.get(MARK_LABEL_KEY) {
