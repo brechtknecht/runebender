@@ -2117,3 +2117,52 @@ fn concentric_rounding_pairs_the_bend_of_a_tapering_stroke() {
         "{on_lower:?} {centre:?}"
     );
 }
+
+/// Where a leg tapers toward the bend, the bend carries on from the narrow end: the stroke is
+/// nowhere thinner inside the bend than at the thinner of its two ends.
+#[test]
+fn a_tapering_bend_has_no_thin_spot_in_its_middle() {
+    use kurbo::{CubicBez, Line, ParamCurve, ParamCurveNearest};
+
+    let (tip, top, notch, bend) = ((0.0, 0.0), (60.0, 58.0), (110.0, 0.0), (84.0, -80.0));
+    let far = (200.0, -80.0);
+    let mut fixture = Fixture::new();
+    fixture.edit(|draft| polygon(draft, &[tip, top, notch, (200.0, 0.0), far, bend]));
+    let point = |(x, y): (f64, f64)| Point::new(x, y);
+    let selected = [
+        point_at(&fixture, point(notch)),
+        point_at(&fixture, point(bend)),
+    ];
+    fixture.edit(|draft| {
+        draft
+            .round_selected_corners_concentric(&selected, 12.0, 0.0)
+            .unwrap()
+            .expect("concentric fillets")
+    });
+    // The contour runs tip, top, inner fillet, two corners, outer fillet.
+    let positions: Vec<Point> = fixture.points().into_iter().map(|(_, at)| at).collect();
+    assert_eq!(positions.len(), 12, "{positions:?}");
+    let inner = CubicBez::new(positions[2], positions[3], positions[4], positions[5]);
+    let outer = CubicBez::new(positions[8], positions[9], positions[10], positions[11]);
+    let outer_edges = [
+        Line::new(point(far), outer.p0),
+        Line::new(outer.p3, point(tip)),
+    ];
+    let width = |at: Point| {
+        outer_edges
+            .iter()
+            .map(|edge| edge.nearest(at, 1e-9).distance_sq)
+            .chain([outer.nearest(at, 1e-9).distance_sq])
+            .fold(f64::INFINITY, f64::min)
+            .sqrt()
+    };
+    let widths: Vec<f64> = (0..=40)
+        .map(|step| width(inner.eval(f64::from(step) / 40.0)))
+        .collect();
+    let (first, last) = (widths[0], widths[40]);
+    let narrowest = widths.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(
+        narrowest >= first.min(last) - 0.01 * first.max(last),
+        "the stroke is {narrowest} wide inside the bend, between {first} and {last} at its ends"
+    );
+}
