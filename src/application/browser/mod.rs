@@ -447,6 +447,24 @@ where
             self.drain();
             return;
         }
+        // The focused text area would consume the arrow before any ancestor sees it.
+        let plain = !(modifiers.ctrl() || modifiers.alt() || modifiers.meta());
+        let direction = match key {
+            "ArrowUp" => Some(1.0),
+            "ArrowDown" => Some(-1.0),
+            _ => None,
+        };
+        if down
+            && plain
+            && let Some(direction) = direction
+            && crate::application::widgets::input_typography::step_focused_number(
+                &mut self.root,
+                direction * if modifiers.shift() { 10.0 } else { 1.0 },
+            )
+        {
+            self.drain();
+            return;
+        }
         self.root
             .handle_text_event(TextEvent::Keyboard(KeyboardEvent {
                 state: if down { KeyState::Down } else { KeyState::Up },

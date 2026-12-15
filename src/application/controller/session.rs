@@ -207,6 +207,16 @@ struct CanonicalGesture {
     changed: bool,
 }
 
+/// The selected stroke bends that concentric rounding could not give circular fillets around one
+/// centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BendCounts {
+    /// Bends whose legs differ in width, so that the outer fillet is elliptical.
+    pub(crate) mismatched: usize,
+    /// Bends whose outer sides are too short for any concentric fillet.
+    pub(crate) tight: usize,
+}
+
 /// A Smoothing slider drag and the points it reshapes.
 #[derive(Clone)]
 struct CornerSmoothingDrag {
@@ -2199,14 +2209,14 @@ impl Session {
     /// A radius of zero turns selected fillets back into sharp corners.
     ///
     /// With `concentric`, the values set the inner corner of each selected stroke bend and its
-    /// outer corner takes a fillet around the same centre. Returns how many selected bends kept
-    /// separate centres because their legs differ in width, or `None` when nothing changed.
+    /// outer corner takes a fillet around the same centre. Returns the selected bends that could
+    /// not take circular fillets around one centre, or `None` when nothing changed.
     pub(crate) fn round_corners_to_shape(
         &mut self,
         radius: f64,
         smoothing: f64,
         concentric: bool,
-    ) -> Option<usize> {
+    ) -> Option<BendCounts> {
         let selection = self.selected_point_ids();
         let mut transaction = self.canonical_base.clone()?;
         let Ok(Some((next, mismatched))) = edit_fillets(
@@ -2271,10 +2281,10 @@ impl Session {
         smoothing: f64,
         drag: bool,
         concentric: bool,
-    ) -> Option<usize> {
+    ) -> Option<BendCounts> {
         if !drag {
             let selection = self.selected_point_ids();
-            let mut mismatched = 0;
+            let mut mismatched = BendCounts::default();
             let changed = self.stage_canonical_edit("corner smoothing", |draft| {
                 edit_fillets(draft, &selection, None, smoothing, concentric)
                     .map(|edit| edit.inspect(|(_, count)| mismatched = *count).is_some())
@@ -2979,25 +2989,33 @@ pub(crate) fn moves_anchors(label: &str) -> bool {
 /// Round the selected corners to `radius`, or only ease the selected fillets without one, either
 /// one corner at a time or with each selected stroke bend's corners around one centre.
 ///
-/// On a change, returns the next selection and how many selected bends kept separate centres
-/// because their legs differ in width.
+/// On a change, returns the next selection and the selected bends that concentric rounding could
+/// not give circular fillets around one centre.
 fn edit_fillets(
     draft: &mut runebender::font::LayerEditDraft,
     selection: &[PointId],
     radius: Option<f64>,
     smoothing: f64,
     concentric: bool,
-) -> Result<Option<(Vec<PointId>, usize)>, runebender::font::DocumentEditError> {
+) -> Result<Option<(Vec<PointId>, BendCounts)>, runebender::font::DocumentEditError> {
     let concentric_result = |rounding: Option<runebender::font::ConcentricRounding>| {
-        rounding.map(|rounding| (rounding.selection, rounding.mismatched_pairs))
+        rounding.map(|rounding| {
+            (
+                rounding.selection,
+                BendCounts {
+                    mismatched: rounding.mismatched_pairs,
+                    tight: rounding.tight_pairs,
+                },
+            )
+        })
     };
     Ok(match (radius, concentric) {
         (Some(radius), false) => draft
             .round_selected_corners_to_radius(selection, radius, smoothing)?
-            .map(|next| (next, 0)),
+            .map(|next| (next, BendCounts::default())),
         (None, false) => draft
             .smooth_selected_fillets(selection, smoothing)?
-            .map(|next| (next, 0)),
+            .map(|next| (next, BendCounts::default())),
         (Some(radius), true) => concentric_result(
             draft.round_selected_corners_concentric(selection, radius, smoothing)?,
         ),

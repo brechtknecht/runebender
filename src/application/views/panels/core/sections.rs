@@ -10,8 +10,8 @@ use crate::application::design;
 use crate::application::design::recipes::{
     self, BoundsEditor, BoundsField, Group, Row, click,
     rows::{
-        ActionIcon, ActionItem, AxisPosition, RowButton, SliderDrag, SliderEntry, SliderOptions,
-        SliderSnap, TextField, Tone, section_of_with_header_height,
+        ActionIcon, ActionItem, AxisPosition, NumberStep, RowButton, SliderDrag, SliderEntry,
+        SliderOptions, SliderSnap, TextField, Tone, section_of_with_header_height,
     },
     section_of,
 };
@@ -608,6 +608,10 @@ fn corner_smoothing_row(app: &Workspace) -> Row {
                     app.inspector.corner_smoothing_buf = text;
                     app.command_corner_smoothing_entry();
                 }),
+                step: Some(NumberStep {
+                    min: Some(0.0),
+                    max: Some(100.0),
+                }),
             }),
             drag: Some(SliderDrag {
                 on_change: Arc::new(|app, value| app.slide_corner_smoothing(value, true)),
@@ -670,13 +674,17 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
             .on_enter(|app, value| {
                 app.inspector.corner_radius_buf = value;
                 app.command_round_corners_to_radius();
+            })
+            .step(NumberStep {
+                min: Some(0.0),
+                max: None,
             }),
         ),
         corner_smoothing_row(app),
         Row::Toggle {
             caption: "Concentric".into(),
             checked: app.inspector.corner_concentric,
-            on_toggle: Arc::new(|app, checked| app.inspector.corner_concentric = checked),
+            on_toggle: Arc::new(Workspace::set_corner_concentric),
         },
         Row::Secondary {
             text: "Snap to Grid".into(),

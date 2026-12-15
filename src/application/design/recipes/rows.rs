@@ -59,6 +59,7 @@ use crate::application::widgets::font::designspace_map::{
 };
 use crate::application::widgets::gesture_slider::gesture_slider;
 pub(crate) use crate::application::widgets::gesture_slider::{AxisPosition, SliderSnap};
+pub(crate) use crate::application::widgets::input_typography::NumberStep;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
 
@@ -84,6 +85,8 @@ pub(crate) struct TextField {
     pub(crate) value: String,
     pub(crate) on_change: Typed,
     pub(crate) on_enter: Option<Typed>,
+    /// Lets Arrow Up and Arrow Down change the field's number and commit it.
+    pub(crate) step: Option<NumberStep>,
 }
 
 impl TextField {
@@ -100,7 +103,15 @@ impl TextField {
             value,
             on_change: Arc::new(on_change),
             on_enter: None,
+            step: None,
         }
+    }
+
+    /// Change the field's number by 1 with Arrow Up and Arrow Down, or by 10 with Shift, within
+    /// `step`, and commit each change as Enter does.
+    pub(crate) fn step(mut self, step: NumberStep) -> Self {
+        self.step = Some(step);
+        self
     }
 
     /// Commit the field when the user presses Enter.
@@ -168,6 +179,8 @@ pub(crate) struct SliderEntry {
     pub(crate) placeholder: &'static str,
     pub(crate) on_edit: Typed,
     pub(crate) on_enter: Typed,
+    /// Lets Arrow Up and Arrow Down change the typed number and commit it.
+    pub(crate) step: Option<NumberStep>,
 }
 
 /// Optional settings for a slider.
@@ -415,6 +428,7 @@ impl Row {
             value,
             on_change,
             on_enter,
+            step: _,
         } = field;
         Self::Field {
             caption,
@@ -733,7 +747,7 @@ fn field_view(
     super::labeled_control(
         pal,
         if show_caption { field.caption } else { "" },
-        super::field_bare(
+        super::field_stepping(
             pal,
             field.placeholder,
             field.value,
@@ -743,6 +757,7 @@ fn field_view(
                     on_enter(app, value);
                 }
             },
+            field.step,
         ),
     )
 }
@@ -1423,12 +1438,14 @@ fn slider(
                     placeholder,
                     on_edit,
                     on_enter,
-                }) => Either::A(super::field_bare(
+                    step,
+                }) => Either::A(super::field_stepping(
                     pal,
                     placeholder,
                     text,
                     move |app, text| on_edit(app, text),
                     move |app, text| on_enter(app, text),
+                    step,
                 )),
                 None => Either::B(
                     panel_value(pal, readout.unwrap_or_else(|| format!("{value:.2}")))

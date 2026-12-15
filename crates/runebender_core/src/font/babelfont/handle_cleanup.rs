@@ -16,15 +16,22 @@ use super::{
 const ROUND_GRID: f64 = 2.0;
 const DEFAULT_ROUND_OFFSET: f64 = 32.0;
 const DEFAULT_ROUND_HANDLE_RATIO: f64 = 0.552_284_749_830_793_6;
-const MAX_ROUND_SIDE_FRACTION: f64 = 0.45;
+/// The share of a side that the fillets at its two ends may take together.
+///
+/// The rest stays straight, so that the side keeps a direction that later edits can measure.
+const MAX_ROUND_SIDE_FRACTION: f64 = 0.9;
+/// The share of a side that one fillet may take when the corner at the side's other end is
+/// rounded in the same edit: half of [`MAX_ROUND_SIDE_FRACTION`].
+const SHARED_ROUND_SIDE_FRACTION: f64 = 0.45;
 /// Fillet endpoints on horizontal and vertical lines snap to whole font units.
 const RADIUS_GRID: f64 = 1.0;
 /// The largest sine of the angle between a fillet handle and its adjoining line.
 const FILLET_TANGENT_TOLERANCE: f64 = 0.1;
 /// The distance in font units below which a reshaped fillet point counts as unmoved.
 const RESHAPE_TOLERANCE: f64 = 1e-6;
-/// The largest sine of the angle between two lines that concentric pairing treats as parallel.
-const CONCENTRIC_ANGLE_TOLERANCE: f64 = 0.035;
+/// The largest sine of the angle between the two edges of a stroke leg that concentric pairing
+/// accepts, about 11.5 degrees, so that the bends of gently tapering strokes pair too.
+const CONCENTRIC_ANGLE_TOLERANCE: f64 = 0.2;
 /// The largest difference in font units between the widths of a stroke bend's two legs that
 /// still counts as one width, so that the bend's outer fillet stays circular.
 const CONCENTRIC_WIDTH_TOLERANCE: f64 = 0.5;
@@ -101,6 +108,11 @@ pub struct ConcentricRounding {
     /// How many of those pairs have legs of different widths, so that their outer fillet is
     /// elliptical: no circle around the inner fillet's centre touches both outer lines.
     pub mismatched_pairs: usize,
+    /// How many bends are too tight for fillets around one centre: the sides of the outer
+    /// corner are too short for a fillet as large as the stroke is wide. Such a bend keeps its
+    /// inner corner sharp and takes the largest outer fillet that fits. It does not count among
+    /// `concentric_pairs`.
+    pub tight_pairs: usize,
 }
 
 /// A fillet as the Corner Radii labels show it.
@@ -129,6 +141,12 @@ struct RoundPlan {
 impl RoundPlan {
     fn profile_for(&self, key: PointId) -> RoundProfile {
         self.corners.get(&key).copied().unwrap_or(self.profile)
+    }
+
+    /// Whether the plan turns selected sharp corners into fillets, and not only reshapes the
+    /// fillets that exist.
+    fn rounds_sharp(&self) -> bool {
+        !matches!(self.profile, RoundProfile::Radius { radius: None, .. })
     }
 }
 
@@ -164,6 +182,7 @@ impl SelectedCorner {
         previous: Point,
         position: Point,
         next: Point,
+        limit: f64,
         fillet: Option<(Option<FilletShape>, [Point; 4])>,
     ) -> Option<Self> {
         let incoming = previous - position;
@@ -178,7 +197,7 @@ impl SelectedCorner {
             incoming: incoming / incoming_length,
             outgoing: outgoing / outgoing_length,
             half_tangent: half_angle_tangent(previous, position, next)?,
-            limit: incoming_length.min(outgoing_length) * MAX_ROUND_SIDE_FRACTION,
+            limit,
             radius: fillet
                 .and_then(|(shape, _)| shape)
                 .map(|shape| shape.radius),
@@ -203,16 +222,27 @@ struct ConcentricPair {
     inner: usize,
     /// The index of the outer corner among the selected corners.
     outer: usize,
-    /// The distance between the outer corner's incoming line and the inner corner.
-    incoming_width: f64,
-    /// The distance between the outer corner's outgoing line and the inner corner.
-    outgoing_width: f64,
+    /// How far from the outer corner the inner corner lies along the outer corner's incoming
+    /// and outgoing lines: where the outer fillet around a sharp inner corner touches them.
+    base: [f64; 2],
+    /// How much farther along each outer line the outer fillet touches for every unit of the
+    /// inner fillet's tangent offset. Both are 1 where the legs' edges are parallel.
+    gain: [f64; 2],
 }
 
 impl ConcentricPair {
-    /// Whether the two legs differ in width, so that the outer fillet is elliptical.
-    fn mismatched(&self) -> bool {
-        (self.incoming_width - self.outgoing_width).abs() > CONCENTRIC_WIDTH_TOLERANCE
+    /// How far from the outer corner the outer fillet touches its incoming and outgoing lines
+    /// around an inner fillet with this tangent offset: at the points of those lines nearest to
+    /// the inner fillet's centre.
+    fn outer_offsets(&self, tangent_offset: f64) -> [f64; 2] {
+        [0, 1].map(|side| self.base[side] + tangent_offset * self.gain[side])
+    }
+
+    /// Whether the outer fillet around an inner fillet with this tangent offset is elliptical,
+    /// because the legs differ in width or taper.
+    fn mismatched(&self, tangent_offset: f64) -> bool {
+        let [incoming, outgoing] = self.outer_offsets(tangent_offset);
+        (incoming - outgoing).abs() > CONCENTRIC_WIDTH_TOLERANCE
     }
 }
 
@@ -307,7 +337,8 @@ impl LayerEditDraft {
     /// centre.
     ///
     /// Two selected corners, sharp or filleted, pair when the lines of one run parallel to the
-    /// lines of the other in the same directions, the contour turns opposite ways at them as at
+    /// lines of the other in the same directions, or within about 11 degrees of that as on a
+    /// tapering stroke, the contour turns opposite ways at them as at
     /// the inside and outside of a correctly wound stroke, and the inner corner lies inside the
     /// outer corner's angle. A fillet is paired by the sharp corner its lines meet at. The inner
     /// corner takes `radius` and `smoothing` as in [`Self::round_selected_corners_to_radius`].
@@ -317,6 +348,8 @@ impl LayerEditDraft {
     /// either corner are too short for that, the smoothing and then the inner radius shrink
     /// until both fillets fit, so the stroke keeps its width around the bend. A bend too tight
     /// for any inner fillet keeps its inner corner sharp and turns the outer fillet around it.
+    /// Where the outer sides are too short even for that fillet, the bend takes the largest
+    /// outer fillet that fits and the report counts it as tight instead of concentric.
     ///
     /// Where the two legs of a bend differ in width by more than half a unit, no circle around
     /// the inner fillet's centre touches both outer lines. The outer fillet then becomes an
@@ -365,7 +398,7 @@ impl LayerEditDraft {
         if selected.is_empty() {
             return Vec::new();
         }
-        let corners = self.selected_corners(&selected);
+        let corners = self.selected_corners(&selected, true);
         let pairs = concentric_pairs(&corners);
         let outer: HashSet<_> = pairs.iter().map(|pair| corners[pair.outer].key).collect();
         let inner_limits: HashMap<_, _> = pairs
@@ -428,7 +461,7 @@ impl LayerEditDraft {
         let fillets = self.measured_fillets(None);
         let keys: HashSet<_> = fillets.iter().map(|(key, _, _)| *key).collect();
         let corners: Vec<_> = self
-            .selected_corners(&keys)
+            .selected_corners(&keys, false)
             .into_iter()
             .filter(|corner| corner.fillet)
             .collect();
@@ -438,14 +471,14 @@ impl LayerEditDraft {
                 if outer_index == inner_index {
                     continue;
                 }
-                let Some((incoming_width, outgoing_width)) = concentric_widths(outer, inner) else {
+                let Some((base, gain)) = concentric_reach(outer, inner) else {
                     continue;
                 };
                 let pair = ConcentricPair {
                     inner: inner_index,
                     outer: outer_index,
-                    incoming_width,
-                    outgoing_width,
+                    base,
+                    gain,
                 };
                 if is_concentric(&pair, inner, outer) {
                     concentric.extend([outer.key, inner.key]);
@@ -488,7 +521,13 @@ impl LayerEditDraft {
                 continue;
             }
             let points = stored_points(path, preserved);
-            let limits = corner_positions(&points, path.closed);
+            let no_selection = HashSet::new();
+            let limits = FilletLimits::new(
+                &points,
+                path.closed,
+                selected.unwrap_or(&no_selection),
+                true,
+            );
             for window in fillet_windows(points.len(), path.closed) {
                 let [_, begin, first, second, end, _] = window;
                 if let Some(selected) = selected
@@ -516,7 +555,14 @@ impl LayerEditDraft {
 
     /// Every selected sharp line-line corner and every fillet that contains a selected point,
     /// across all ordinary contours.
-    fn selected_corners(&self, selected: &HashSet<PointId>) -> Vec<SelectedCorner> {
+    ///
+    /// `rounds_sharp` says whether the edit the corners are collected for rounds selected sharp
+    /// corners, which then share their sides with their neighbours.
+    fn selected_corners(
+        &self,
+        selected: &HashSet<PointId>,
+        rounds_sharp: bool,
+    ) -> Vec<SelectedCorner> {
         let mut corners = Vec::new();
         for path in self.layer.paths() {
             let contour_id = read_id(&path.format_specific).expect("canonical contour identity");
@@ -530,7 +576,7 @@ impl LayerEditDraft {
                 continue;
             }
             let points = stored_points(path, preserved);
-            let limits = corner_positions(&points, path.closed);
+            let limits = FilletLimits::new(&points, path.closed, selected, rounds_sharp);
             for window in fillet_windows(points.len(), path.closed) {
                 let [previous, begin, first, second, end, next] = window;
                 if ![begin, first, second, end]
@@ -544,9 +590,10 @@ impl LayerEditDraft {
                 };
                 corners.extend(SelectedCorner::new(
                     points[begin].id(),
-                    limits[previous],
+                    limits.corners[previous],
                     corner,
-                    limits[next],
+                    limits.corners[next],
+                    limits.limit(corner, previous, next),
                     Some((
                         measure_fillet(&points, &limits, window),
                         [begin, first, second, end].map(|index| points[index].position()),
@@ -564,9 +611,10 @@ impl LayerEditDraft {
                 if points[previous].is_on_curve() && points[next].is_on_curve() {
                     corners.extend(SelectedCorner::new(
                         point.id(),
-                        limits[previous],
+                        limits.corners[previous],
                         point.position(),
-                        limits[next],
+                        limits.corners[next],
+                        limits.limit(point.position(), previous, next),
                         None,
                     ));
                 }
@@ -596,9 +644,10 @@ impl LayerEditDraft {
             },
             corners: HashMap::new(),
         };
-        let corners = self.selected_corners(&plan.selected);
+        let corners = self.selected_corners(&plan.selected, plan.rounds_sharp());
         let mut concentric_count = 0;
         let mut mismatched_count = 0;
+        let mut tight_count = 0;
         for pair in concentric_pairs(&corners) {
             let (inner, outer) = (corners[pair.inner], corners[pair.outer]);
             let inner_radius = match (radius, inner.radius) {
@@ -609,7 +658,9 @@ impl LayerEditDraft {
             };
             let (mut tangent_offset, mut inner_smoothing) =
                 concentric_fit(&pair, &inner, &outer, inner_radius, smoothing);
-            if tangent_offset * (1.0 + inner_smoothing) < RADIUS_GRID {
+            // Even around a sharp inner corner, the outer fillet is cut short here.
+            let tight = concentric_room(&pair, &outer) < -1e-9;
+            if tight || tangent_offset * (1.0 + inner_smoothing) < RADIUS_GRID {
                 if radius.is_none() {
                     // Smoothing alone never removes a fillet, so these two ease independently.
                     continue;
@@ -631,8 +682,12 @@ impl LayerEditDraft {
                 outer.key,
                 concentric_outer_profile(&pair, &outer, tangent_offset, inner_smoothing),
             );
+            if tight {
+                tight_count += 1;
+                continue;
+            }
             concentric_count += 1;
-            if pair.mismatched() {
+            if pair.mismatched(tangent_offset) {
                 mismatched_count += 1;
             }
         }
@@ -642,6 +697,7 @@ impl LayerEditDraft {
                 selection,
                 concentric_pairs: concentric_count,
                 mismatched_pairs: mismatched_count,
+                tight_pairs: tight_count,
             }))
     }
 
@@ -1083,28 +1139,32 @@ fn round_contour(
     if length < 3 {
         return Ok(changed.then_some(RoundedContour { points, selection }));
     }
-    let limits = corner_positions(&points, path.closed);
+    let limits = FilletLimits::new(&points, path.closed, &plan.selected, plan.rounds_sharp());
     let mut replacement = Vec::with_capacity(length + plan.selected.len() * 3);
     for (index, point) in points.iter().enumerate() {
-        let rounded = plan
+        // A selected point where two lines meet.
+        let corner = plan
             .selected
             .contains(&point.id())
             .then(|| corner_neighbors(index, length, path.closed))
             .flatten()
-            .filter(|_| point.is_on_curve())
-            .and_then(|(previous, next)| {
-                points[previous]
-                    .is_on_curve()
-                    .then_some(())
-                    .and(points[next].is_on_curve().then_some(()))?;
-                rounded_corner(
-                    limits[previous],
-                    point.position(),
-                    limits[next],
-                    plan.profile_for(point.id()),
-                )
+            .filter(|&(previous, next)| {
+                point.is_on_curve() && points[previous].is_on_curve() && points[next].is_on_curve()
             });
+        let rounded = corner.and_then(|(previous, next)| {
+            rounded_corner(
+                limits.corners[previous],
+                point.position(),
+                limits.corners[next],
+                limits.limit(point.position(), previous, next),
+                plan.profile_for(point.id()),
+            )
+        });
         let Some([first_on, first_handle, second_handle, second_on]) = rounded else {
+            // A corner that stays sharp stays selected, so that the next radius reaches it too.
+            if corner.is_some() && !selection.contains(&point.id()) {
+                selection.push(point.id());
+            }
             replacement.push(point.clone());
             continue;
         };
@@ -1149,7 +1209,7 @@ fn reshape_fillets(
     let mut removed = HashSet::new();
     let mut sharpened = HashSet::new();
     let mut selection = Vec::new();
-    let limits = corner_positions(points, closed);
+    let limits = FilletLimits::new(points, closed, &plan.selected, plan.rounds_sharp());
     for window in fillet_windows(points.len(), closed) {
         let [previous, begin, first, second, end, next] = window;
         if ![begin, first, second, end]
@@ -1176,9 +1236,10 @@ fn reshape_fillets(
             continue;
         };
         match rounded_corner(
-            limits[previous],
+            limits.corners[previous],
             corner,
-            limits[next],
+            limits.corners[next],
+            limits.limit(corner, previous, next),
             RoundProfile::Radius {
                 radius: Some(fillet_radius),
                 smoothing,
@@ -1227,6 +1288,82 @@ fn reshape_fillets(
         selection,
         changed,
     })
+}
+
+/// How far the fillets of one contour may reach along their sides in one edit.
+///
+/// A side keeps a tenth of its length straight. A fillet may take the rest of a side whose other
+/// end stays as it is in the edit: a sharp corner, a curve, or a fillet outside the selection,
+/// whose own length on the side is taken off first. Two corners that the edit rounds or reshapes
+/// together share a side half each, so the result does not depend on their order.
+struct FilletLimits {
+    /// Where each point limits a neighbouring fillet, as [`corner_positions`] gives it.
+    corners: Vec<Point>,
+    /// What stands at each point when it ends a side.
+    ends: Vec<SideEnd>,
+}
+
+/// What a fillet meets at the other end of one of its sides.
+#[derive(Clone, Copy)]
+enum SideEnd {
+    /// A point that the edit leaves alone.
+    Fixed,
+    /// A corner or fillet that the edit rounds too.
+    Rounded,
+    /// A fillet outside the edit that already takes this much of the side.
+    Fillet(f64),
+}
+
+impl FilletLimits {
+    fn new(
+        points: &[StoredPoint],
+        closed: bool,
+        selected: &HashSet<PointId>,
+        rounds_sharp: bool,
+    ) -> Self {
+        let corners = corner_positions(points, closed);
+        let mut ends: Vec<_> = points
+            .iter()
+            .map(|point| {
+                if rounds_sharp && point.is_on_curve() && selected.contains(&point.id()) {
+                    SideEnd::Rounded
+                } else {
+                    SideEnd::Fixed
+                }
+            })
+            .collect();
+        for window in fillet_windows(points.len(), closed) {
+            if fillet_corner(points, window).is_none() {
+                continue;
+            }
+            let [_, begin, first, second, end, _] = window;
+            let reshaped = [begin, first, second, end]
+                .into_iter()
+                .any(|index| selected.contains(&points[index].id()));
+            for index in [begin, end] {
+                ends[index] = if reshaped {
+                    SideEnd::Rounded
+                } else {
+                    SideEnd::Fillet(corners[index].distance(points[index].position()))
+                };
+            }
+        }
+        Self { corners, ends }
+    }
+
+    /// The farthest the ends of a fillet at `corner` may lie from it, between the points at
+    /// `previous` and `next`.
+    fn limit(&self, corner: Point, previous: usize, next: usize) -> f64 {
+        let reach = |index: usize| {
+            let side = self.corners[index].distance(corner);
+            match self.ends[index] {
+                SideEnd::Fixed => side * MAX_ROUND_SIDE_FRACTION,
+                SideEnd::Rounded => side * SHARED_ROUND_SIDE_FRACTION,
+                SideEnd::Fillet(taken) => (side * MAX_ROUND_SIDE_FRACTION - taken).max(0.0),
+            }
+        };
+        reach(previous).min(reach(next))
+    }
 }
 
 /// Where each point limits the size of a neighbouring fillet.
@@ -1321,6 +1458,7 @@ fn rounded_corner(
     previous: Point,
     corner: Point,
     next: Point,
+    limit: f64,
     profile: RoundProfile,
 ) -> Option<[Point; 4]> {
     let previous_vector = previous - corner;
@@ -1330,7 +1468,6 @@ fn rounded_corner(
     if previous_length < ROUND_GRID * 2.0 || next_length < ROUND_GRID * 2.0 {
         return None;
     }
-    let limit = previous_length.min(next_length) * MAX_ROUND_SIDE_FRACTION;
     let previous_unit = previous_vector / previous_length;
     let next_unit = next_vector / next_length;
     let (offset, handle_ratio) = match profile {
@@ -1459,18 +1596,34 @@ fn concentric_fit(
     inner_radius: f64,
     smoothing: f64,
 ) -> (f64, f64) {
-    fitted_fillet(
-        inner_radius / inner.half_tangent,
-        smoothing,
-        concentric_limit(pair, inner, outer),
-    )
+    let tangent_offset =
+        (inner_radius / inner.half_tangent).min(concentric_limit(pair, inner, outer));
+    if tangent_offset <= 0.0 {
+        return (0.0, 0.0);
+    }
+    // Smoothing adds the same length to the ends of both fillets.
+    let room = [0, 1]
+        .map(|side| (outer.limit - pair.base[side]) / tangent_offset - pair.gain[side])
+        .into_iter()
+        .fold(inner.limit / tangent_offset - 1.0, f64::min);
+    (tangent_offset, smoothing.min(room).max(0.0))
 }
 
-/// The farthest the ends of a bend's inner fillet may lie from the inner corner so that both of
-/// the bend's fillets fit their sides.
+/// The largest tangent offset of a bend's inner fillet for which both of the bend's fillets fit
+/// their sides.
 fn concentric_limit(pair: &ConcentricPair, inner: &SelectedCorner, outer: &SelectedCorner) -> f64 {
-    let reach = pair.incoming_width.max(pair.outgoing_width) / outer.half_tangent;
-    inner.limit.min(outer.limit - reach).max(0.0)
+    [0, 1]
+        .map(|side| (outer.limit - pair.base[side]) / pair.gain[side])
+        .into_iter()
+        .fold(inner.limit, f64::min)
+        .max(0.0)
+}
+
+/// How far beyond a sharp inner corner the outer corner's sides let a concentric outer fillet
+/// reach. A negative value means that the sides are too short even for the fillet around a
+/// sharp inner corner, whose radius is the stroke width.
+fn concentric_room(pair: &ConcentricPair, outer: &SelectedCorner) -> f64 {
+    outer.limit - pair.base[0].max(pair.base[1])
 }
 
 /// The profile that makes an outer corner's fillet concentric with an inner fillet whose arc
@@ -1481,10 +1634,7 @@ fn concentric_outer_profile(
     tangent_offset: f64,
     inner_smoothing: f64,
 ) -> RoundProfile {
-    // Each outer line lies one leg width beyond the inner line parallel to it, so the outer
-    // fillet touches a line that much farther along the other line.
-    let incoming_offset = tangent_offset + pair.outgoing_width / outer.half_tangent;
-    let outgoing_offset = tangent_offset + pair.incoming_width / outer.half_tangent;
+    let [incoming_offset, outgoing_offset] = pair.outer_offsets(tangent_offset);
     let extension = inner_smoothing * tangent_offset;
     RoundProfile::Radius {
         radius: Some(incoming_offset * outer.half_tangent),
@@ -1550,16 +1700,14 @@ fn concentric_pairs(corners: &[SelectedCorner]) -> Vec<ConcentricPair> {
             if outer == inner {
                 continue;
             }
-            if let Some((incoming_width, outgoing_width)) =
-                concentric_widths(outer_corner, inner_corner)
-            {
+            if let Some((base, gain)) = concentric_reach(outer_corner, inner_corner) {
                 let distance = outer_corner.position.distance(inner_corner.position);
                 candidates.push((
                     ConcentricPair {
                         inner,
                         outer,
-                        incoming_width,
-                        outgoing_width,
+                        base,
+                        gain,
                     },
                     distance,
                 ));
@@ -1582,9 +1730,17 @@ fn concentric_pairs(corners: &[SelectedCorner]) -> Vec<ConcentricPair> {
     pairs
 }
 
-/// The widths of the outer corner's incoming and outgoing legs, measured from the inner corner,
-/// or `None` when the corners do not form a bend.
-fn concentric_widths(outer: &SelectedCorner, inner: &SelectedCorner) -> Option<(f64, f64)> {
+/// The `base` and `gain` of the [`ConcentricPair`] that an outer and an inner corner form, or
+/// `None` when the corners do not form a bend.
+///
+/// The centre of the inner fillet lies on the inner corner's bisector. The outer fillet around
+/// that centre touches each outer line at the point nearest to the centre, which moves along
+/// the line as the inner fillet grows. Between parallel edges that is the tangent point of the
+/// circle one stroke width larger.
+fn concentric_reach(
+    outer: &SelectedCorner,
+    inner: &SelectedCorner,
+) -> Option<([f64; 2], [f64; 2])> {
     // With a consistent ink side, the contour turns one way around the outside of a bend and the
     // other way around its inside, whether both corners share a contour or not.
     if outer.turn() * inner.turn() >= 0.0 {
@@ -1612,7 +1768,17 @@ fn concentric_widths(outer: &SelectedCorner, inner: &SelectedCorner) -> Option<(
     if incoming_width.min(outgoing_width) < RADIUS_GRID {
         return None;
     }
-    Some((incoming_width, outgoing_width))
+    let bisector = inner.incoming + inner.outgoing;
+    let length = bisector.hypot();
+    if length < 1e-9 {
+        return None;
+    }
+    // The centre lies this far along the bisector for every unit of tangent offset.
+    let centre = bisector / length * inner.half_tangent.hypot(1.0);
+    let base = [offset.dot(outer.incoming), offset.dot(outer.outgoing)];
+    let gain = [centre.dot(outer.incoming), centre.dot(outer.outgoing)];
+    // The outer fillet must touch both lines beyond the outer corner and grow with the inner one.
+    (base[0].min(base[1]) >= RADIUS_GRID && gain[0].min(gain[1]) > 1e-6).then_some((base, gain))
 }
 
 /// The neighbours of the point at `index` that a corner there joins, or `None` at the ends of an
@@ -1660,7 +1826,7 @@ fn along_line(start: Point, unit: Vec2, distance: f64) -> Point {
 /// Measure the radius and smoothing of the cubic fillet in a window.
 fn measure_fillet(
     points: &[StoredPoint],
-    limits: &[Point],
+    limits: &FilletLimits,
     window: [usize; 6],
 ) -> Option<FilletShape> {
     let corner = fillet_corner(points, window)?;
@@ -1681,10 +1847,7 @@ fn measure_fillet(
     }
     let offset = (corner.distance(begin) + corner.distance(end)) * 0.5;
     let [previous_index, .., next_index] = window;
-    let limit = limits[previous_index]
-        .distance(corner)
-        .min(limits[next_index].distance(corner))
-        * MAX_ROUND_SIDE_FRACTION;
+    let limit = limits.limit(corner, previous_index, next_index);
     Some(FilletShape {
         radius,
         smoothing: (offset / tangent_offset - 1.0).clamp(0.0, 1.0),
