@@ -9,6 +9,7 @@
 
 mod ai_shapes;
 mod geometry;
+mod icon_frame;
 mod interpolation;
 mod keyboard;
 mod labels;

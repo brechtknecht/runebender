@@ -367,6 +367,21 @@ impl LayerEditDraft {
         Ok(color_changed || label_changed)
     }
 
+    /// Store or remove the editor canvas of this layer.
+    ///
+    /// `None` removes the key so the layer follows the glyph's default.
+    pub fn set_canvas_mode(&mut self, mode: Option<CanvasMode>) -> bool {
+        let Some(mode) = mode else {
+            return self.preserved.lib.remove(CANVAS_MODE_KEY).is_some();
+        };
+        let value = plist::Value::String(mode.as_source().to_owned());
+        if self.preserved.lib.get(CANVAS_MODE_KEY) == Some(&value) {
+            return false;
+        }
+        self.preserved.lib.insert(CANVAS_MODE_KEY.into(), value);
+        true
+    }
+
     /// Replace or remove one exact left or right metrics-key source string.
     pub fn set_metrics_key(
         &mut self,

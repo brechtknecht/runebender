@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use runebender::font::DocumentEditError;
 use runebender::font::history::HistoryDirection;
 use runebender::font::model::glyph_metadata::{
-    COMPOSITION_RECIPE_KEY, LEFT_METRICS_KEY, MARK_COLOR_KEY, MARK_LABEL_KEY, METABALLS_KEY,
-    MarkColor, Metaball, MetaballGroup, Metaballs, RIGHT_METRICS_KEY,
+    CANVAS_MODE_KEY, COMPOSITION_RECIPE_KEY, CanvasMode, LEFT_METRICS_KEY, MARK_COLOR_KEY,
+    MARK_LABEL_KEY, METABALLS_KEY, MarkColor, Metaball, MetaballGroup, Metaballs,
+    RIGHT_METRICS_KEY,
 };
 use runebender::font::project::{DocumentEditOutcome, Project, SourceInput};
 use runebender::font::variable::{GlyphLayerAddress, SourceId};
@@ -335,6 +336,81 @@ fn semantic_mark_updates_both_keys_atomically_and_survives_save() {
     let cleared = cleared.get_glyph("A").unwrap();
     assert!(!cleared.lib.contains_key(MARK_COLOR_KEY));
     assert!(!cleared.lib.contains_key(MARK_LABEL_KEY));
+}
+
+#[test]
+fn icon_canvas_survives_save_and_never_reaches_the_outline() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("IconCanvas.ufo");
+    let mut font = norad::Font::new();
+    let mut glyph = norad::Glyph::new("A");
+    glyph
+        .lib
+        .insert("future.key".into(), plist::Value::String("exact".into()));
+    font.default_layer_mut().insert_glyph(glyph);
+    font.save(&path).unwrap();
+
+    let mut project = Project::load(&path).unwrap();
+    let address = GlyphLayerAddress {
+        glyph: "A".into(),
+        layer: project
+            .document_source(SourceId(0))
+            .unwrap()
+            .default_layer(),
+    };
+    let view = project
+        .document_layer(&address.glyph, &address.layer)
+        .unwrap();
+    assert_eq!(view.canvas_mode(), None);
+
+    let mut transaction = project.begin_document_layer_transaction(&address).unwrap();
+    assert!(
+        transaction
+            .draft_mut()
+            .set_canvas_mode(Some(CanvasMode::Icon))
+    );
+    assert!(
+        !transaction
+            .draft_mut()
+            .set_canvas_mode(Some(CanvasMode::Icon))
+    );
+    let DocumentEditOutcome::Changed { change, .. } = project
+        .commit_document_layer_transaction(transaction)
+        .unwrap()
+    else {
+        panic!("canvas edit did not commit")
+    };
+    assert!(change.metadata_changed());
+    assert!(!change.geometry_changed());
+    let projected = project.encode_ufo_source(SourceId(0)).unwrap();
+    let projected = projected.get_glyph("A").unwrap();
+    assert_eq!(
+        projected.lib.get(CANVAS_MODE_KEY),
+        Some(&plist::Value::String("icon".into()))
+    );
+    assert_eq!(
+        projected.lib.get("future.key"),
+        Some(&plist::Value::String("exact".into()))
+    );
+
+    project.save().unwrap();
+    let mut reloaded = Project::load(&path).unwrap();
+    let view = reloaded
+        .document_layer(&address.glyph, &address.layer)
+        .unwrap();
+    assert_eq!(view.canvas_mode(), Some(CanvasMode::Icon));
+
+    let mut clear = reloaded.begin_document_layer_transaction(&address).unwrap();
+    assert!(clear.draft_mut().set_canvas_mode(None));
+    reloaded.commit_document_layer_transaction(clear).unwrap();
+    let cleared = reloaded.encode_ufo_source(SourceId(0)).unwrap();
+    assert!(
+        !cleared
+            .get_glyph("A")
+            .unwrap()
+            .lib
+            .contains_key(CANVAS_MODE_KEY)
+    );
 }
 
 #[test]

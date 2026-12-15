@@ -195,6 +195,12 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     ],
                     third: None,
                 },
+                Row::Toggle {
+                    caption: "Icon Canvas".into(),
+                    checked: app.canvas_mode()
+                        == runebender::font::model::glyph_metadata::CanvasMode::Icon,
+                    on_toggle: std::sync::Arc::new(Workspace::set_icon_canvas),
+                },
             ]);
         }
     } else if app.selected.is_some() {

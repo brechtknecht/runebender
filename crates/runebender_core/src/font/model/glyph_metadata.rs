@@ -25,6 +25,10 @@ pub const WIDTH_METRICS_KEY: &str = "com.schriftgestaltung.Glyphs.glyph.widthMet
 pub const METABALLS_KEY: &str = "com.runebender.metaballs";
 /// UFO glyph-lib key for an explicit canonical composition recipe.
 pub const COMPOSITION_RECIPE_KEY: &str = "com.runebender.compose";
+/// UFO glyph-lib key for the editor canvas a glyph is drawn on.
+///
+/// The value is display metadata only: compilation and export ignore it.
+pub const CANVAS_MODE_KEY: &str = "com.runebender.canvasMode";
 
 #[cfg(test)]
 pub(crate) fn skipped_exports(font: &norad::Font) -> impl Iterator<Item = &str> {
@@ -44,6 +48,39 @@ pub(crate) fn set_skipped_exports(font: &mut norad::Font, names: Vec<String>) {
             SKIP_EXPORT_GLYPHS.into(),
             plist::Value::Array(names.into_iter().map(plist::Value::String).collect()),
         );
+    }
+}
+
+/// The guides the editor draws behind one glyph.
+///
+/// Type glyphs show the typographic frame: advance, baseline and vertical metrics.
+/// Icon glyphs show a symbol template instead, with the baseline, cap height and advance
+/// kept so the glyph still sets correctly in running text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasMode {
+    /// The typographic metric frame.
+    #[default]
+    Type,
+    /// A symbol template aligned to the baseline and cap height.
+    Icon,
+}
+
+impl CanvasMode {
+    /// Parse the [`CANVAS_MODE_KEY`] string, or `None` for a value this version does not know.
+    pub fn from_source(value: &str) -> Option<Self> {
+        match value {
+            "type" => Some(Self::Type),
+            "icon" => Some(Self::Icon),
+            _ => None,
+        }
+    }
+
+    /// The string written under [`CANVAS_MODE_KEY`].
+    pub fn as_source(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Icon => "icon",
+        }
     }
 }
 
