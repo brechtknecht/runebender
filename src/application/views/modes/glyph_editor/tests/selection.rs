@@ -635,3 +635,63 @@ fn lasso_selects_enclosed_point_without_editing_outline() {
         assert_eq!(projected_glyph(&root.widget.session), original);
     });
 }
+
+/// Duplicate from the context menu leaves no widget focused, because the menu is a layer outside the canvas.
+/// The window then hands the next arrow key to the canvas, so the copy nudges at once.
+#[test]
+fn an_arrow_after_duplicate_from_the_menu_reaches_the_canvas() {
+    use super::super::menu::MENU_ITEMS;
+    use crate::application::widgets::shortcuts::editor_for_arrow;
+    use masonry::core::Handled;
+    use masonry::core::KeyboardEvent;
+    use masonry::core::keyboard::Code;
+
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), widget().prepare(), (600, 400));
+    harness.edit_root_widget(|root| root.widget.session.select_all());
+    harness.focus_on(Some(harness.root_id()));
+    let at = Point::new(20.0, 20.0);
+    harness.mouse_move(at);
+    harness.mouse_button_press(Some(PointerButton::Secondary));
+    harness.mouse_button_release(Some(PointerButton::Secondary));
+    let duplicate = MENU_ITEMS
+        .iter()
+        .position(|row| row.label == "Duplicate")
+        .expect("the menu offers Duplicate");
+    harness.mouse_move(at + kurbo::Vec2::new(20.0, 4.0 + 24.0 * (duplicate as f64 + 0.5)));
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    assert_eq!(
+        harness.edit_root_widget(|root| root.widget.session.selection.len()),
+        4,
+        "the copy is selected"
+    );
+    assert!(
+        harness.edit_root_widget(|root| root.widget.session.pending_canonical.is_some()),
+        "the menu row duplicated the contour"
+    );
+    assert_eq!(
+        harness.focused_widget_id(),
+        None,
+        "the menu click cleared focus"
+    );
+
+    let arrow = || {
+        TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowRight),
+            code: Code::ArrowRight,
+            ..KeyboardEvent::default()
+        })
+    };
+    assert_eq!(harness.process_text_event(arrow()), Handled::No);
+    let target = editor_for_arrow(harness.root_widget().as_dyn(), None, "ArrowRight");
+    assert_eq!(target, Some(harness.root_id()));
+    assert_eq!(
+        editor_for_arrow(harness.root_widget().as_dyn(), None, "a"),
+        None,
+        "only arrows move focus"
+    );
+    harness.focus_on(target);
+    assert_eq!(harness.process_text_event(arrow()), Handled::Yes);
+}

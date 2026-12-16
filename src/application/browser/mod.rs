@@ -465,6 +465,9 @@ where
             self.drain();
             return;
         }
+        if down {
+            crate::application::widgets::shortcuts::focus_editor_for_arrow(&mut self.root, key);
+        }
         self.root
             .handle_text_event(TextEvent::Keyboard(KeyboardEvent {
                 state: if down { KeyState::Down } else { KeyState::Up },

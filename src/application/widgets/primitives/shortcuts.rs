@@ -111,6 +111,38 @@ impl PickerKey {
     }
 }
 
+/// Give an arrow key that finds no focused widget to the open glyph editor, so it nudges.
+///
+/// Masonry clears focus when a press lands outside the focused widget, and panel buttons and the canvas context menu do not take focus themselves.
+/// After Duplicate from either, no widget had focus and the arrows went to the menu shell, which ignores them.
+/// Call this before the key is delivered.
+/// It returns whether it moved focus.
+pub(crate) fn focus_editor_for_arrow(root: &mut masonry::app::RenderRoot, key: &str) -> bool {
+    let target = editor_for_arrow(root.get_layer_root(0), root.focused_widget(), key);
+    target.is_some() && root.focus_on(target)
+}
+
+/// The glyph editor under `root` that should take `key`, when no widget has focus.
+pub(crate) fn editor_for_arrow(
+    root: masonry::core::WidgetRef<'_, dyn Widget>,
+    focused: Option<WidgetId>,
+    key: &str,
+) -> Option<WidgetId> {
+    use crate::application::views::modes::glyph_editor::EditorWidget;
+
+    fn editor(widget: masonry::core::WidgetRef<'_, dyn Widget>) -> Option<WidgetId> {
+        if widget.downcast::<EditorWidget>().is_some() {
+            return Some(widget.id());
+        }
+        widget.children().into_iter().find_map(editor)
+    }
+
+    if focused.is_some() || !matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") {
+        return None;
+    }
+    editor(root)
+}
+
 pub(crate) struct ShortcutHost {
     picker: Option<Picker>,
     palette: Option<Arc<Palette>>,
