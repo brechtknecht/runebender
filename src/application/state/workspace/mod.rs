@@ -556,6 +556,10 @@ pub(crate) struct Workspace {
     pub(crate) live: Option<runebender::automation::live_socket::Server>,
     #[cfg(unix)]
     pub(crate) pending_live_approval: Option<PendingLiveApproval>,
+    /// Whether agent edits run without a review until the app quits. Graph runs, which execute
+    /// Python, still ask every time.
+    #[cfg(unix)]
+    pub(crate) live_auto_approval: bool,
     /// Bounded actor ledgers, bound lazily to the live endpoint's exact epoch.
     #[cfg(unix)]
     pub(crate) agent_sessions:

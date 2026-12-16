@@ -237,6 +237,7 @@ impl Workspace {
             ))
         } else if requires_grant {
             match policy {
+                RemoteLivePolicy::Interactive if self.auto_approves(call) => None,
                 RemoteLivePolicy::Interactive => self.queue_live_approval(call),
                 RemoteLivePolicy::Headless {
                     allow_test_automation: false,
@@ -351,23 +352,59 @@ impl Workspace {
             )
         };
         const ALLOW: &str = "Allow Once";
+        const ALLOW_SESSION: &str = "Allow All Edits Until Quit";
+        const DECLINE: &str = "Decline";
+        // A graph run executes Python, so it never offers to skip later reviews.
+        let buttons = if approval.call.name == "graph_run" {
+            rfd::MessageButtons::OkCancelCustom(ALLOW.to_owned(), DECLINE.to_owned())
+        } else {
+            rfd::MessageButtons::YesNoCancelCustom(
+                ALLOW.to_owned(),
+                ALLOW_SESSION.to_owned(),
+                DECLINE.to_owned(),
+            )
+        };
         let choice = rfd::MessageDialog::new()
             .set_title("Review Agent Request")
             .set_description(format!("{heading}\n\n{body}"))
             .set_level(rfd::MessageLevel::Warning)
-            .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                ALLOW.to_owned(),
-                "Decline".to_owned(),
-            ))
+            .set_buttons(buttons)
             .show();
-        if matches!(&choice, rfd::MessageDialogResult::Custom(label) if label == ALLOW)
-            || choice == rfd::MessageDialogResult::Ok
-        {
-            self.approve_live_request();
-        } else {
-            self.pending_live_approval = None;
-            self.note = "Agent request declined".into();
+        match choice {
+            rfd::MessageDialogResult::Custom(label) if label == ALLOW_SESSION => {
+                self.live_auto_approval = true;
+                self.approve_live_request();
+                self.note = "Agent edits now apply without review until Runebender quits".into();
+            }
+            rfd::MessageDialogResult::Custom(label) if label == ALLOW => {
+                self.approve_live_request();
+            }
+            rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => {
+                self.approve_live_request();
+            }
+            _ => {
+                self.pending_live_approval = None;
+                self.note = "Agent request declined".into();
+            }
         }
+    }
+
+    /// Whether a request runs without review because auto-approval is on.
+    ///
+    /// Graph runs execute Python and always need a review of their source.
+    fn auto_approves(&self, call: &runebender::automation::agent::ToolCall) -> bool {
+        self.live_auto_approval && call.name != "graph_run"
+    }
+
+    /// Whether the native footer should offer to turn auto-approval off.
+    pub(crate) fn live_auto_approval_active(&self) -> bool {
+        self.live_auto_approval
+    }
+
+    /// Ask again before every agent edit.
+    pub(crate) fn end_live_auto_approval(&mut self) {
+        self.live_auto_approval = false;
+        self.note = "Agent edits need review again".into();
     }
 
     fn approve_live_request(&mut self) {
@@ -1215,6 +1252,40 @@ mod tests {
              set advance width to 300"
         );
         assert!(summary.lines().count() < 10);
+    }
+
+    #[test]
+    fn auto_approval_skips_review_for_edits_but_not_for_graph_runs() {
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let call = ToolCall {
+            name: "agent_history".into(),
+            arguments: json!({"expected_document_epoch":app.live.as_ref().unwrap().document_epoch(),
+                "actor":"test","operation_key":"auto-approved","authorization":"user-approved","direction":"undo"}),
+        };
+        app.live_auto_approval = true;
+        let result = app.call_remote_live(&call, RemoteLivePolicy::Interactive);
+        assert_ne!(result["error_code"], "editor_approval_pending");
+        assert!(app.pending_live_approval.is_none());
+
+        app.ensure_live_graph().unwrap();
+        let run = ToolCall {
+            name: "graph_run".into(),
+            arguments: json!({}),
+        };
+        assert_eq!(
+            app.call_remote_live(&run, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_pending"
+        );
+
+        app.end_live_auto_approval();
+        app.pending_live_approval = None;
+        assert_eq!(
+            app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_pending"
+        );
     }
 
     #[test]

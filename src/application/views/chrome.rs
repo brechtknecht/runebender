@@ -573,13 +573,21 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
 
 #[cfg(unix)]
 fn live_approval_button(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
-    app.can_review_live_approval().then(|| {
-        footer_button(
+    if app.can_review_live_approval() {
+        Some(footer_button(
             &app.palette,
             "Review Agent Request",
-            Workspace::review_live_approval,
-        )
-    })
+            Workspace::review_live_approval as fn(&mut Workspace),
+        ))
+    } else if app.live_auto_approval_active() {
+        Some(footer_button(
+            &app.palette,
+            "Stop Auto-Approving Agent Edits",
+            Workspace::end_live_auto_approval as fn(&mut Workspace),
+        ))
+    } else {
+        None
+    }
 }
 
 /// A footer action named in words: a Secondary control at the footer's height.
