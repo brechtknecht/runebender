@@ -274,6 +274,26 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
         {
             return;
         }
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state.is_pressed()
+            && let winit::keyboard::Key::Named(named) = &key.logical_key
+        {
+            use winit::keyboard::NamedKey;
+            let name = match named {
+                NamedKey::ArrowLeft => "ArrowLeft",
+                NamedKey::ArrowRight => "ArrowRight",
+                NamedKey::ArrowUp => "ArrowUp",
+                NamedKey::ArrowDown => "ArrowDown",
+                _ => "",
+            };
+            for root in self
+                .state
+                .roots()
+                .filter(|root| root.get_layer_root(0).ctx().is_window_focused())
+            {
+                crate::application::widgets::shortcuts::focus_editor_for_arrow(root, name);
+            }
+        }
         let started = frame_times::start();
         // The name of the event and whether the user caused it; `None` for a redraw.
         let kind = match &event {
