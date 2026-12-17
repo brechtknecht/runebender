@@ -786,6 +786,204 @@ fn smoothing_alone_leaves_sharp_corners_sharp() {
     assert_eq!(fixture.points().len(), 4);
 }
 
+fn semicircular_cap(closed: bool) -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.edit(|draft| {
+        let (contour, _) = draft.start_contour(Point::new(0.0, 79.0)).unwrap();
+        for (handles, endpoint, smooth) in [
+            (None, (75.0, 79.0), true),
+            (Some([(129.0, 79.0), (173.0, 123.0)]), (173.0, 178.0), true),
+            (Some([(173.0, 232.0), (129.0, 276.0)]), (75.0, 276.0), true),
+            (None, (0.0, 276.0), false),
+        ] {
+            draft
+                .append_contour_segment(
+                    contour,
+                    handles.map(|pair| pair.map(Point::from)),
+                    endpoint.into(),
+                    smooth,
+                )
+                .unwrap();
+        }
+        if closed {
+            draft.close_contour(contour, None).unwrap();
+        }
+    });
+    fixture
+}
+
+#[test]
+fn semicircular_cap_selects_both_arcs_and_splits_only_when_needed() {
+    let mut fixture = semicircular_cap(false);
+    let original = fixture.points();
+    let middle = original[4].0;
+    fixture.edit(|draft| {
+        for &(id, _) in &original[1..8] {
+            let shapes = draft.selected_fillet_shapes(&[id]);
+            assert_eq!(shapes.len(), 2);
+            assert_eq!(draft.selected_concentric_fillet_shapes(&[id]), shapes);
+            assert!(
+                shapes
+                    .iter()
+                    .all(|shape| shape.radius == 98.5 && shape.smoothing == 0.0)
+            );
+        }
+        assert!(
+            draft
+                .selected_fillet_shapes(&[original[0].0, original[8].0])
+                .is_empty()
+        );
+        assert_eq!(draft.inferred_fillet_radius(), 98.5);
+        assert_eq!(draft.fillet_annotations().len(), 2);
+        assert!(
+            draft
+                .round_selected_corners_to_radius(&[middle], 98.5, 0.0)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            draft
+                .smooth_selected_fillets(&[middle], 0.4)
+                .unwrap()
+                .is_none()
+        );
+    });
+    assert_eq!(fixture.points(), original);
+    let selection = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_to_radius(&[middle], 60.0, 0.0)
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(selection.len(), 4);
+    assert_eq!(fixture.points().len(), 10);
+    assert!(
+        original
+            .iter()
+            .all(|(id, _)| fixture.points().iter().any(|(after, _)| after == id))
+    );
+    for (id, position) in selection.iter().zip([
+        (113.0, 79.0),
+        (173.0, 139.0),
+        (173.0, 216.0),
+        (113.0, 276.0),
+    ]) {
+        assert_eq!(*id, point_at(&fixture, position.into()));
+    }
+    let changed = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_concentric(&selection, 24.0, 0.5)
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(changed.selection, selection);
+    assert_eq!(changed.concentric_pairs, 0);
+    let shape = fillet_shape(&mut fixture, &selection);
+    assert!(close(shape.radius, 24.0, 1e-6) && close(shape.smoothing, 0.5, 1e-6));
+    let sharp = fixture.edit(|draft| {
+        draft
+            .round_selected_corners_to_radius(&selection, 0.0, 0.0)
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(sharp, [selection[0], selection[2]]);
+    assert_eq!(fixture.points().len(), 4);
+    assert_eq!(sharp[0], point_at(&fixture, (173.0, 79.0).into()));
+    assert_eq!(sharp[1], point_at(&fixture, (173.0, 276.0).into()));
+}
+
+#[test]
+fn semicircular_cap_remains_editable_near_the_maximum_radius_and_with_smoothing() {
+    for (radius, smoothing) in [(97.0, 0.0), (72.0, 0.8)] {
+        let mut fixture = semicircular_cap(true);
+        let handle = fixture.points()[5].0;
+        fixture.edit(|draft| {
+            let split = draft
+                .round_selected_corners_to_radius(&[handle], radius, smoothing)
+                .unwrap()
+                .unwrap();
+            assert_eq!(split.len(), 4);
+            assert_eq!(draft.selected_fillet_shapes(&split).len(), 2);
+            assert!(
+                draft
+                    .round_selected_corners_to_radius(&split, radius, smoothing)
+                    .unwrap()
+                    .is_none()
+            );
+            let smaller = draft
+                .round_selected_corners_to_radius(&split, radius - 1.0, 0.0)
+                .unwrap()
+                .unwrap();
+            let shape = draft.selected_fillet_shape(&smaller).unwrap();
+            assert!(close(shape.radius, radius - 1.0, 1e-6));
+        });
+    }
+}
+
+#[test]
+fn semicircular_cap_sharpens_across_the_contour_start_in_either_direction() {
+    for reversed in [false, true] {
+        let mut fixture = semicircular_cap(true);
+        let middle = fixture.points()[4].0;
+        let sharp = fixture.edit(|draft| {
+            if reversed {
+                draft.reverse_contours(&[middle]).unwrap();
+            }
+            draft.set_contour_start(middle).unwrap();
+            draft
+                .round_selected_corners_concentric(&[middle], 0.0, 0.0)
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(sharp.selection.len(), 2);
+        assert!(sharp.selection.contains(&middle));
+        assert_eq!(sharp.concentric_pairs, 0);
+        assert_eq!(fixture.points().len(), 4);
+        for y in [79.0, 276.0] {
+            assert!(
+                sharp
+                    .selection
+                    .contains(&point_at(&fixture, (173.0, y).into()))
+            );
+        }
+        assert!(
+            fixture
+                .view()
+                .contours()
+                .next()
+                .unwrap()
+                .points()
+                .all(|point| { !point.is_smooth() && point.point_type() == LayerPointType::Line })
+        );
+    }
+}
+
+#[test]
+fn semicircular_cap_detection_leaves_unrelated_cubics_alone() {
+    for (index, position) in [
+        (2, (116.0, 79.0)),
+        (4, (178.0, 170.0)),
+        (5, (151.0, 232.0)),
+        (8, (0.0, 240.0)),
+    ] {
+        let mut fixture = semicircular_cap(false);
+        let points = fixture.points();
+        fixture.edit(|draft| {
+            draft
+                .set_point_position(points[index].0, position.into())
+                .unwrap();
+            let selection = [points[4].0];
+            assert!(draft.selected_fillet_shapes(&selection).is_empty());
+            assert!(
+                draft
+                    .round_selected_corners_to_radius(&selection, 0.0, 0.0)
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
+}
+
 #[test]
 fn inferred_fillet_radius_follows_the_layer() {
     let mut fixture = Fixture::new();

@@ -1895,6 +1895,55 @@ mod tests {
     }
 
     #[test]
+    fn semicircular_cap_radius_edits_restore_geometry_and_selection_on_undo() {
+        let mut app = Workspace::untitled().unwrap();
+        app.open_glyph_tab("A");
+        let cap = runebender::formats::svg::svg_to_contours(
+            r#"<svg><path d="M0 79 H75 C129 79 173 123 173 178 C173 232 129 276 75 276 H0 Z"/></svg>"#,
+            276.0,
+            79.0,
+        )
+        .unwrap();
+        app.apply_op(|session| session.append_imported_contours(cap));
+        let original = projected_glyph(&app.session).contours;
+        let anchors = [1, 4, 7].map(|index| app.session.point_id_at(0, index).unwrap());
+        Arc::make_mut(&mut app.session).select_points(anchors, false);
+        assert_eq!(app.corner_radius_value(), Some(98.5));
+        assert_eq!(app.corner_smoothing_value(), 0.0);
+        app.set_corner_concentric(true);
+        assert_eq!(app.corner_radius_value(), Some(98.5));
+        assert_eq!(projected_glyph(&app.session).contours, original);
+        app.set_corner_concentric(false);
+
+        app.inspector.corner_radius_buf = "40".into();
+        app.command_round_corners_to_radius();
+        let split = app.session.selection.clone();
+        assert_eq!(split.len(), 4);
+        assert_eq!(selected_radii(&app), [(400, 0), (400, 0)]);
+        app.inspector.corner_radius_buf = "25".into();
+        app.command_round_corners_to_radius();
+        assert_eq!(selected_radii(&app), [(250, 0), (250, 0)]);
+        assert_eq!(app.session.selection, split);
+        app.inspector.corner_radius_buf = "0".into();
+        app.command_round_corners_to_radius();
+        assert_eq!(app.session.contour_point_counts(), [4]);
+        assert_eq!(app.session.selection.len(), 2);
+
+        app.undo_active_edit(false);
+        assert_eq!(app.session.selection, split);
+        assert_eq!(selected_radii(&app), [(250, 0), (250, 0)]);
+        app.undo_active_edit(false);
+        assert_eq!(selected_radii(&app), [(400, 0), (400, 0)]);
+        app.undo_active_edit(false);
+        assert_eq!(app.session.selection, anchors.into_iter().collect());
+        assert_eq!(app.corner_radius_value(), Some(98.5));
+        assert_eq!(projected_glyph(&app.session).contours, original);
+        app.undo_active_edit(true);
+        assert_eq!(app.session.selection, split);
+        assert_eq!(selected_radii(&app), [(400, 0), (400, 0)]);
+    }
+
+    #[test]
     fn switching_concentric_rounds_the_selected_fillets_again() {
         let mut app = bend_workspace("switch");
         app.set_corner_concentric(true);

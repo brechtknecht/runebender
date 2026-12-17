@@ -264,6 +264,16 @@ impl StoredPoint {
     fn is_on_curve(&self) -> bool {
         self.node.nodetype != NodeType::OffCurve
     }
+
+    fn move_to(&mut self, position: Point) -> bool {
+        // Remeasuring a fillet on a slanted line reproduces its points only to rounding error.
+        if self.position().distance(position) <= RESHAPE_TOLERANCE {
+            return false;
+        }
+        self.node.x = position.x;
+        self.node.y = position.y;
+        true
+    }
 }
 
 impl LayerEditDraft {
@@ -296,8 +306,10 @@ impl LayerEditDraft {
     ///
     /// Selected line-line corners become fillets as in [`Self::round_selected_corners`].
     /// Selecting any point of an existing cubic fillet between two lines recomputes that fillet
-    /// from the corner its lines meet at, keeping every point identity. A radius of zero turns
-    /// such a fillet back into a sharp corner that keeps the incoming endpoint's identity.
+    /// from the corner its lines meet at, keeping every point identity.
+    /// Selecting any point of a semicircular cap selects both quarter arcs.
+    /// When they no longer touch, the shared endpoint splits to leave a line between the arcs.
+    /// A radius of zero restores each sharp corner with its incoming endpoint's identity.
     ///
     /// A smoothing of 0 draws a circular arc. Higher values start the curve further along each
     /// line, up to twice as far at 1, while its middle stays on the circle of `radius`. Where a
@@ -528,25 +540,13 @@ impl LayerEditDraft {
                 selected.unwrap_or(&no_selection),
                 true,
             );
-            for window in fillet_windows(points.len(), path.closed) {
-                let [_, begin, first, second, end, _] = window;
-                if let Some(selected) = selected
-                    && ![begin, first, second, end]
-                        .into_iter()
-                        .any(|index| selected.contains(&points[index].id()))
-                {
+            for fillet in &limits.fillets {
+                if selected.is_some() && !fillet.selected {
                     continue;
                 }
-                if let Some(shape) = measure_fillet(&points, &limits, window) {
-                    let key = points[begin].id();
-                    let [begin, first, second, end] =
-                        [begin, first, second, end].map(|index| points[index].position());
-                    let middle = ((begin.to_vec2()
-                        + (first.to_vec2() + second.to_vec2()) * 3.0
-                        + end.to_vec2())
-                        / 8.0)
-                        .to_point();
-                    shapes.push((key, middle, shape));
+                if let Some(shape) = fillet.measure(&points, &limits) {
+                    let key = points[fillet.indices[0]].id();
+                    shapes.push((key, fillet_middle(fillet.curve(&points)), shape));
                 }
             }
         }
@@ -577,27 +577,17 @@ impl LayerEditDraft {
             }
             let points = stored_points(path, preserved);
             let limits = FilletLimits::new(&points, path.closed, selected, rounds_sharp);
-            for window in fillet_windows(points.len(), path.closed) {
-                let [previous, begin, first, second, end, next] = window;
-                if ![begin, first, second, end]
-                    .into_iter()
-                    .any(|index| selected.contains(&points[index].id()))
-                {
+            for fillet in &limits.fillets {
+                if !fillet.selected {
                     continue;
                 }
-                let Some(corner) = fillet_corner(&points, window) else {
-                    continue;
-                };
                 corners.extend(SelectedCorner::new(
-                    points[begin].id(),
-                    limits.corners[previous],
-                    corner,
-                    limits.corners[next],
-                    limits.limit(corner, previous, next),
-                    Some((
-                        measure_fillet(&points, &limits, window),
-                        [begin, first, second, end].map(|index| points[index].position()),
-                    )),
+                    points[fillet.indices[0]].id(),
+                    limits.corners[fillet.previous],
+                    fillet.corner,
+                    limits.corners[fillet.next],
+                    fillet.limit(&limits),
+                    Some((fillet.measure(&points, &limits), fillet.curve(&points))),
                 ));
             }
             for (index, point) in points.iter().enumerate() {
@@ -1205,19 +1195,17 @@ fn reshape_fillets(
     closed: bool,
     plan: &RoundPlan,
 ) -> Result<ReshapedFillets, DocumentEditError> {
-    let mut moves = Vec::new();
+    let mut replacement = points.to_vec();
+    let mut inserted = HashMap::new();
     let mut removed = HashSet::new();
-    let mut sharpened = HashSet::new();
     let mut selection = Vec::new();
+    let mut changed = false;
     let limits = FilletLimits::new(points, closed, &plan.selected, plan.rounds_sharp());
-    for window in fillet_windows(points.len(), closed) {
-        let [previous, begin, first, second, end, next] = window;
-        if ![begin, first, second, end]
-            .into_iter()
-            .any(|index| plan.selected.contains(&points[index].id()))
-        {
+    for fillet in &limits.fillets {
+        if !fillet.selected {
             continue;
         }
+        let [begin, first, second, end] = fillet.indices;
         let RoundProfile::Radius {
             radius,
             smoothing,
@@ -1227,61 +1215,81 @@ fn reshape_fillets(
         else {
             continue;
         };
-        let Some(corner) = fillet_corner(points, window) else {
-            continue;
-        };
         let Some(fillet_radius) =
-            radius.or_else(|| measure_fillet(points, &limits, window).map(|shape| shape.radius))
+            radius.or_else(|| fillet.measure(points, &limits).map(|shape| shape.radius))
         else {
             continue;
         };
-        match rounded_corner(
-            limits.corners[previous],
-            corner,
-            limits.corners[next],
-            limits.limit(corner, previous, next),
-            RoundProfile::Radius {
-                radius: Some(fillet_radius),
-                smoothing,
-                stretch,
-                outgoing_smoothing,
-            },
-        ) {
-            Some(fillet) => {
-                ensure_points_finite(&fillet)?;
-                moves.extend([begin, first, second, end].into_iter().zip(fillet));
-                selection.extend([points[begin].id(), points[end].id()]);
+        let curve = if let Some(cap) = &fillet.cap
+            && fillet_radius >= cap.radius
+            && !plan.corners.contains_key(&points[begin].id())
+        {
+            // Keep the imported handles when the arc already fills the cap.
+            Some(fillet.curve(points))
+        } else {
+            let mut limit = fillet.limit(&limits);
+            if let Some(cap) = &fillet.cap {
+                // After a split, smoothing must leave a measurable line between the arcs.
+                limit = limit.min((cap.radius * MAX_ROUND_SIDE_FRACTION).max(fillet_radius));
             }
-            None if radius.is_some_and(|radius| radius < RADIUS_GRID) => {
-                let sharp = snap(corner, RADIUS_GRID);
-                ensure_points_finite(&[sharp])?;
-                moves.push((begin, sharp));
-                removed.extend([first, second, end]);
-                sharpened.insert(begin);
-                selection.push(points[begin].id());
-            }
-            None => {}
+            rounded_corner(
+                limits.corners[fillet.previous],
+                fillet.corner,
+                limits.corners[fillet.next],
+                limit,
+                RoundProfile::Radius {
+                    radius: Some(fillet_radius),
+                    smoothing,
+                    stretch,
+                    outgoing_smoothing,
+                },
+            )
+        };
+        if curve.is_none() && radius.is_none_or(|radius| radius >= RADIUS_GRID) {
+            continue;
         }
-    }
-    let mut points = points.to_vec();
-    let mut changed = !removed.is_empty();
-    for (index, position) in moves {
-        let point = &mut points[index];
-        // Remeasuring a fillet on a slanted line reproduces its points only to rounding error.
-        if point.position().distance(position) > RESHAPE_TOLERANCE {
-            point.node.x = position.x;
-            point.node.y = position.y;
+        let start = curve.map_or_else(|| snap(fillet.corner, RADIUS_GRID), |curve| curve[0]);
+        ensure_points_finite(&[start])?;
+        let mut lead = &mut replacement[begin];
+        // The first arc has already written its end at the second arc's start.
+        // Reuse it after sharpening, or split it only when the arcs now end apart.
+        if fillet.cap.is_some() && lead.node.nodetype == NodeType::Curve {
+            if removed.remove(&begin) {
+                lead.node.nodetype = NodeType::Line;
+            } else if lead.position().distance(start) > RESHAPE_TOLERANCE {
+                lead = inserted
+                    .entry(begin)
+                    .or_insert_with(|| fresh_point(start, NodeType::Line, curve.is_some()));
+                changed = true;
+            }
+        }
+        changed |= lead.move_to(start);
+        if curve.is_none() {
+            lead.node.smooth = false;
+        }
+        if selection.last() != Some(&lead.id()) {
+            selection.push(lead.id());
+        }
+        if let Some([_, first_handle, second_handle, finish]) = curve {
+            ensure_points_finite(&[first_handle, second_handle, finish])?;
+            for (index, position) in [
+                (first, first_handle),
+                (second, second_handle),
+                (end, finish),
+            ] {
+                changed |= replacement[index].move_to(position);
+            }
+            selection.push(points[end].id());
+        } else {
+            removed.extend([first, second, end]);
             changed = true;
         }
-        if sharpened.contains(&index) {
-            point.node.smooth = false;
-        }
     }
-    let points = points
+    let points = replacement
         .into_iter()
         .enumerate()
         .filter(|(index, _)| !removed.contains(index))
-        .map(|(_, point)| point)
+        .flat_map(|(index, point)| std::iter::once(point).chain(inserted.remove(&index)))
         .collect();
     Ok(ReshapedFillets {
         points,
@@ -1297,10 +1305,86 @@ fn reshape_fillets(
 /// whose own length on the side is taken off first. Two corners that the edit rounds or reshapes
 /// together share a side half each, so the result does not depend on their order.
 struct FilletLimits {
-    /// Where each point limits a neighbouring fillet, as [`corner_positions`] gives it.
+    /// A fillet's endpoints stand for its sharp corner when measuring a neighbouring side.
     corners: Vec<Point>,
     /// What stands at each point when it ends a side.
     ends: Vec<SideEnd>,
+    /// The same arcs and selection are used for measurement, pairing and editing.
+    fillets: Vec<Fillet>,
+}
+
+struct Fillet {
+    indices: [usize; 4],
+    previous: usize,
+    next: usize,
+    corner: Point,
+    selected: bool,
+    /// The two halves share a radius but each has its own adjoining line.
+    cap: Option<CapHalf>,
+}
+
+struct CapHalf {
+    radius: f64,
+    line_end: usize,
+}
+
+impl Fillet {
+    fn curve(&self, points: &[StoredPoint]) -> [Point; 4] {
+        self.indices.map(|index| points[index].position())
+    }
+
+    fn limit(&self, limits: &FilletLimits) -> f64 {
+        if let Some(cap) = &self.cap {
+            // There is no straight portion to reserve on the shared tangent.
+            return cap.radius.min(limits.reach(self.corner, cap.line_end));
+        }
+        // A small reduction of a semicircle can leave less than the usual tenth straight.
+        // Keep that space available on the next edit without letting either arc grow into it.
+        let reach = |endpoint: usize, other: usize| {
+            let mut reach = limits.reach(self.corner, other);
+            if let (SideEnd::Rounded(here), SideEnd::Rounded(there)) =
+                (limits.ends[endpoint], limits.ends[other])
+            {
+                reach = reach.max(here.min(there));
+            }
+            reach
+        };
+        reach(self.indices[0], self.previous).min(reach(self.indices[3], self.next))
+    }
+
+    fn measure(&self, points: &[StoredPoint], limits: &FilletLimits) -> Option<FilletShape> {
+        if let Some(cap) = &self.cap {
+            return Some(FilletShape {
+                radius: cap.radius,
+                smoothing: 0.0,
+                smoothing_tolerance: 0.5 * RADIUS_GRID / cap.radius,
+                limited: true,
+            });
+        }
+        let half_tangent = half_angle_tangent(
+            points[self.previous].position(),
+            self.corner,
+            points[self.next].position(),
+        )?;
+        let bulge = 1.0 / half_tangent.atan().sin() - 1.0;
+        if bulge < 1e-9 {
+            return None;
+        }
+        let curve = self.curve(points);
+        let radius = self.corner.distance(fillet_middle(curve)) / bulge;
+        let tangent_offset = radius / half_tangent;
+        if !tangent_offset.is_finite() || tangent_offset <= 0.0 {
+            return None;
+        }
+        let offset = (self.corner.distance(curve[0]) + self.corner.distance(curve[3])) * 0.5;
+        Some(FilletShape {
+            radius,
+            smoothing: (offset / tangent_offset - 1.0).clamp(0.0, 1.0),
+            smoothing_tolerance: 0.5 * RADIUS_GRID / tangent_offset,
+            // Snapping can leave an endpoint up to half a unit short of the limit.
+            limited: offset >= self.limit(limits) - 0.5 * RADIUS_GRID - 1e-6,
+        })
+    }
 }
 
 /// What a fillet meets at the other end of one of its sides.
@@ -1308,8 +1392,8 @@ struct FilletLimits {
 enum SideEnd {
     /// A point that the edit leaves alone.
     Fixed,
-    /// A corner or fillet that the edit rounds too.
-    Rounded,
+    /// A corner or fillet that the edit rounds too, with its current tangent offset.
+    Rounded(f64),
     /// A fillet outside the edit that already takes this much of the side.
     Fillet(f64),
 }
@@ -1321,66 +1405,166 @@ impl FilletLimits {
         selected: &HashSet<PointId>,
         rounds_sharp: bool,
     ) -> Self {
-        let corners = corner_positions(points, closed);
+        let mut corners: Vec<_> = points.iter().map(StoredPoint::position).collect();
+        let mut fillets = Vec::new();
+        for window in fillet_windows(points.len(), closed) {
+            let [previous, begin, first, second, end, next] = window;
+            if let Some(corner) = fillet_corner(points, window) {
+                let indices = [begin, first, second, end];
+                fillets.push(Fillet {
+                    indices,
+                    previous,
+                    next,
+                    corner,
+                    selected: indices
+                        .iter()
+                        .any(|&index| selected.contains(&points[index].id())),
+                    cap: None,
+                });
+            } else if let Some(cap) = round_cap(points, closed, begin, selected) {
+                fillets.extend(cap);
+            }
+        }
         let mut ends: Vec<_> = points
             .iter()
             .map(|point| {
                 if rounds_sharp && point.is_on_curve() && selected.contains(&point.id()) {
-                    SideEnd::Rounded
+                    SideEnd::Rounded(0.0)
                 } else {
                     SideEnd::Fixed
                 }
             })
             .collect();
-        for window in fillet_windows(points.len(), closed) {
-            if fillet_corner(points, window).is_none() {
-                continue;
-            }
-            let [_, begin, first, second, end, _] = window;
-            let reshaped = [begin, first, second, end]
-                .into_iter()
-                .any(|index| selected.contains(&points[index].id()));
+        for fillet in &fillets {
+            let [begin, _, _, end] = fillet.indices;
             for index in [begin, end] {
-                ends[index] = if reshaped {
-                    SideEnd::Rounded
+                corners[index] = fillet.corner;
+                let offset = fillet.corner.distance(points[index].position());
+                ends[index] = if fillet.selected {
+                    SideEnd::Rounded(offset)
                 } else {
-                    SideEnd::Fillet(corners[index].distance(points[index].position()))
+                    SideEnd::Fillet(offset)
                 };
             }
         }
-        Self { corners, ends }
+        Self {
+            corners,
+            ends,
+            fillets,
+        }
     }
 
     /// The farthest the ends of a fillet at `corner` may lie from it, between the points at
     /// `previous` and `next`.
     fn limit(&self, corner: Point, previous: usize, next: usize) -> f64 {
-        let reach = |index: usize| {
-            let side = self.corners[index].distance(corner);
-            match self.ends[index] {
-                SideEnd::Fixed => side * MAX_ROUND_SIDE_FRACTION,
-                SideEnd::Rounded => side * SHARED_ROUND_SIDE_FRACTION,
-                SideEnd::Fillet(taken) => (side * MAX_ROUND_SIDE_FRACTION - taken).max(0.0),
-            }
-        };
-        reach(previous).min(reach(next))
+        self.reach(corner, previous).min(self.reach(corner, next))
+    }
+
+    fn reach(&self, corner: Point, index: usize) -> f64 {
+        let side = self.corners[index].distance(corner);
+        match self.ends[index] {
+            SideEnd::Fixed => side * MAX_ROUND_SIDE_FRACTION,
+            SideEnd::Rounded(_) => side * SHARED_ROUND_SIDE_FRACTION,
+            SideEnd::Fillet(taken) => (side * MAX_ROUND_SIDE_FRACTION - taken).max(0.0),
+        }
     }
 }
 
-/// Where each point limits the size of a neighbouring fillet.
+/// Recover the two corners of a semicircle from the tangent at its shared extremum.
 ///
-/// A fillet's endpoints stand for the sharp corner it replaced, so two fillets on one side share
-/// the side between their corners. Measuring to an endpoint instead would let every reshape
-/// shrink its neighbours further.
-fn corner_positions(points: &[StoredPoint], closed: bool) -> Vec<Point> {
-    let mut positions: Vec<_> = points.iter().map(StoredPoint::position).collect();
-    for window in fillet_windows(points.len(), closed) {
-        if let Some(corner) = fillet_corner(points, window) {
-            let [_, begin, _, _, end, _] = window;
-            positions[begin] = corner;
-            positions[end] = corner;
-        }
+/// Check the entire pair against quarter circles so a smooth join in an ordinary outline
+/// cannot by itself make both curves editable as corners.
+fn round_cap(
+    points: &[StoredPoint],
+    closed: bool,
+    begin: usize,
+    selected: &HashSet<PointId>,
+) -> Option<[Fillet; 2]> {
+    let length = points.len();
+    if length < 9
+        || (!closed && begin + 7 >= length)
+        || points[begin].node.nodetype != NodeType::Line
+    {
+        return None;
     }
-    positions
+    let indices = std::array::from_fn::<_, 7, _>(|offset| (begin + offset) % length);
+    let [_, first, second, middle, third, fourth, end] = indices;
+    let previous = (begin + length - 1) % length;
+    let next = (end + 1) % length;
+    if !points[previous].is_on_curve()
+        || points[next].node.nodetype != NodeType::Line
+        || points[middle].node.nodetype != NodeType::Curve
+        || points[end].node.nodetype != NodeType::Curve
+        || [first, second, third, fourth]
+            .iter()
+            .any(|&index| points[index].is_on_curve())
+    {
+        return None;
+    }
+    let [
+        start,
+        start_handle,
+        incoming,
+        tip,
+        outgoing,
+        end_handle,
+        finish,
+    ] = indices.map(|index| points[index].position());
+    let tangent = outgoing - incoming;
+    let before = points[previous].position();
+    let after = points[next].position();
+    let first_corner = line_intersection(before, start, tip, tip + tangent)?;
+    let second_corner = line_intersection(finish, after, tip, tip + tangent)?;
+    let radius = first_corner.distance(second_corner) * 0.5;
+    if radius < RADIUS_GRID || !radius.is_finite() {
+        return None;
+    }
+    let axis = (second_corner - first_corner) / (2.0 * radius);
+    let mut outward = Vec2::new(axis.y, -axis.x);
+    if outward.dot(start - before) < 0.0 {
+        outward = -outward;
+    }
+    let handle = DEFAULT_ROUND_HANDLE_RATIO * radius;
+    // Allow whole-unit rounding or a scaled copy of it, but not a visibly elliptical cap.
+    let tolerance = RADIUS_GRID.clamp(radius * 0.01, radius * 0.05);
+    if (finish - after).dot(outward) <= 0.0
+        || start.distance(first_corner - outward * radius) > tolerance
+        || finish.distance(second_corner - outward * radius) > tolerance
+        || tip.distance(first_corner.midpoint(second_corner)) > tolerance
+        || start_handle.distance(start + outward * handle) > tolerance
+        || incoming.distance(tip - axis * handle) > tolerance
+        || outgoing.distance(tip + axis * handle) > tolerance
+        || end_handle.distance(finish + outward * handle) > tolerance
+    {
+        return None;
+    }
+    let selected = indices
+        .iter()
+        .any(|&index| selected.contains(&points[index].id()));
+    Some([
+        Fillet {
+            indices: [begin, first, second, middle],
+            previous,
+            next: end,
+            corner: first_corner,
+            selected,
+            cap: Some(CapHalf {
+                radius,
+                line_end: previous,
+            }),
+        },
+        Fillet {
+            indices: [middle, third, fourth, end],
+            previous: begin,
+            next,
+            corner: second_corner,
+            selected,
+            cap: Some(CapHalf {
+                radius,
+                line_end: next,
+            }),
+        },
+    ])
 }
 
 /// The six indices around every possible cubic fillet of a contour: the line start, the
@@ -1678,14 +1862,10 @@ fn is_concentric(pair: &ConcentricPair, inner: &SelectedCorner, outer: &Selected
     ) else {
         return false;
     };
-    let middle = |[begin, first, second, end]: [Point; 4]| {
-        ((begin.to_vec2() + first.to_vec2() * 3.0 + second.to_vec2() * 3.0 + end.to_vec2()) / 8.0)
-            .to_point()
-    };
     [
         (expected[0], actual[0]),
         (expected[3], actual[3]),
-        (middle(expected), middle(actual)),
+        (fillet_middle(expected), fillet_middle(actual)),
     ]
     .into_iter()
     .all(|(expected, actual)| expected.distance(actual) <= CONCENTRIC_MATCH_TOLERANCE)
@@ -1823,38 +2003,9 @@ fn along_line(start: Point, unit: Vec2, distance: f64) -> Point {
     }
 }
 
-/// Measure the radius and smoothing of the cubic fillet in a window.
-fn measure_fillet(
-    points: &[StoredPoint],
-    limits: &FilletLimits,
-    window: [usize; 6],
-) -> Option<FilletShape> {
-    let corner = fillet_corner(points, window)?;
-    let [previous, begin, first, second, end, next] = window.map(|index| points[index].position());
-    let half_tangent = half_angle_tangent(previous, corner, next)?;
-    let sine = half_tangent.atan().sin();
-    let middle_point =
-        ((begin.to_vec2() + first.to_vec2() * 3.0 + second.to_vec2() * 3.0 + end.to_vec2()) / 8.0)
-            .to_point();
-    let bulge = 1.0 / sine - 1.0;
-    if bulge < 1e-9 {
-        return None;
-    }
-    let radius = corner.distance(middle_point) / bulge;
-    let tangent_offset = radius / half_tangent;
-    if !tangent_offset.is_finite() || tangent_offset <= 0.0 {
-        return None;
-    }
-    let offset = (corner.distance(begin) + corner.distance(end)) * 0.5;
-    let [previous_index, .., next_index] = window;
-    let limit = limits.limit(corner, previous_index, next_index);
-    Some(FilletShape {
-        radius,
-        smoothing: (offset / tangent_offset - 1.0).clamp(0.0, 1.0),
-        smoothing_tolerance: 0.5 * RADIUS_GRID / tangent_offset,
-        // Snapping an endpoint to whole units can leave it up to half a unit short of the limit.
-        limited: offset >= limit - 0.5 * RADIUS_GRID - 1e-6,
-    })
+fn fillet_middle([begin, first, second, end]: [Point; 4]) -> Point {
+    ((begin.to_vec2() + first.to_vec2() * 3.0 + second.to_vec2() * 3.0 + end.to_vec2()) / 8.0)
+        .to_point()
 }
 
 fn infer_round_profile(draft: &LayerEditDraft) -> (f64, f64) {

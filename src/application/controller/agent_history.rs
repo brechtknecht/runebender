@@ -127,13 +127,17 @@ impl Workspace {
             Option<runebender::font::ComponentId>,
         ),
     ) {
+        self.remember_layer_view(label, HistoryView::Selection(selection.0, selection.1));
+    }
+
+    pub(super) fn remember_layer_view(&mut self, label: &str, view: HistoryView) {
         self.font.project.name_latest_document_history_group(label);
         if let Some(group) = self
             .font
             .project
             .next_document_history_group(HistoryDirection::Undo)
         {
-            self.remember_history_view(group, HistoryView::Selection(selection.0, selection.1));
+            self.remember_history_view(group, view);
         }
     }
 
@@ -247,6 +251,19 @@ impl Workspace {
             });
             self.refresh_source_views();
         } else {
+            let affects_session = self
+                .session
+                .canonical_address()
+                .is_some_and(|address| result.change.affected_layers().contains(address));
+            // Restore the endpoint identities before reloading so the normal selection
+            // pruning and tab refresh use the points for this version of the contour.
+            if affects_session
+                && let Some(HistoryView::CornerSelection { before, after }) =
+                    self.history_views.get(&group)
+            {
+                let points = if redo { after } else { before };
+                Arc::make_mut(&mut self.session).replace_point_selection(points.iter().copied());
+            }
             self.refresh_document_group_change(&result.change);
             if !result.change.source_metadata().is_empty() {
                 self.inspector.features_buf = self.font.feature_text().to_owned();
@@ -261,11 +278,8 @@ impl Workspace {
                 self.sync_font_info_bufs();
                 self.refresh_metric_bufs();
             }
-            if let Some(HistoryView::Selection(before, after)) = self.history_views.get(&group)
-                && self
-                    .session
-                    .canonical_address()
-                    .is_some_and(|address| result.change.affected_layers().contains(address))
+            if affects_session
+                && let Some(HistoryView::Selection(before, after)) = self.history_views.get(&group)
             {
                 let selected = if redo { *after } else { *before };
                 let session = Arc::make_mut(&mut self.session);

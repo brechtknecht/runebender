@@ -15,7 +15,7 @@ use crate::application::controller::features::metaballs;
 use crate::application::services::host;
 use crate::application::state::font_model::FontModel;
 use crate::application::state::workspace::InstanceGeometry;
-use crate::application::state::workspace::{Mode, Tab, TextContext, Tool, Workspace};
+use crate::application::state::workspace::{HistoryView, Mode, Tab, TextContext, Tool, Workspace};
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
 use std::borrow::Cow;
@@ -30,6 +30,8 @@ use runebender::font::{AnchorId, ComponentId, ContourId, LayerPointType, LayerVi
 use runebender::outline::glyph_paths;
 use runebender::outline::glyph_paths::round_units;
 use runebender::ui::editing::viewport::ViewPort;
+
+const ROUND_CORNERS_LABEL: &str = "round corners";
 
 /// Boolean operation kinds, mapped to `linesweeper::BinaryOp` internally.
 #[derive(Clone, Copy)]
@@ -2230,7 +2232,7 @@ impl Session {
         };
         self.selection = next.into_iter().collect();
         self.pending_canonical = Some(transaction);
-        self.pending_canonical_label = Some("round corners");
+        self.pending_canonical_label = Some(ROUND_CORNERS_LABEL);
         Some(mismatched)
     }
 
@@ -3441,10 +3443,20 @@ impl Workspace {
                     // The grid, rail, previews and text inputs read cached glyph entries,
                     // not the project, so refresh this glyph and the composites using it.
                     self.refresh_changed_glyphs(&change);
-                    self.remember_layer_selection(
-                        label,
-                        (self.session.selected_component, session.selected_component),
-                    );
+                    let view = if label == ROUND_CORNERS_LABEL
+                        && self.session.selection != session.selection
+                    {
+                        HistoryView::CornerSelection {
+                            before: self.session.selection.iter().copied().collect(),
+                            after: session.selection.iter().copied().collect(),
+                        }
+                    } else {
+                        HistoryView::Selection(
+                            self.session.selected_component,
+                            session.selected_component,
+                        )
+                    };
+                    self.remember_layer_view(label, view);
                     if !session.reload_from_project(&self.font.project, &address) {
                         self.note = "The committed glyph layer could not be reloaded".into();
                         session.sync_rejected = true;

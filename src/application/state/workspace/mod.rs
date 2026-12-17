@@ -175,13 +175,18 @@ pub(crate) enum DocumentGroupScope {
 }
 
 /// View-only state associated with a retained Project transaction.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum HistoryView {
     /// Stable component selection before and after a canvas action.
     Selection(
         Option<runebender::font::ComponentId>,
         Option<runebender::font::ComponentId>,
     ),
+    /// Rounding can split a shared endpoint or remove selected points altogether.
+    CornerSelection {
+        before: Vec<runebender::font::PointId>,
+        after: Vec<runebender::font::PointId>,
+    },
     /// An agent action is offered in the editing context of the addressed glyphs.
     Contextual,
 }
