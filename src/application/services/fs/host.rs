@@ -516,6 +516,8 @@ impl Workspace {
             #[cfg(unix)]
             pending_live_approval: None,
             #[cfg(unix)]
+            live_auto_approval: false,
+            #[cfg(unix)]
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
             proof_jobs: super::super::live_proofs::LiveProofSession::default(),

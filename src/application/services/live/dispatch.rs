@@ -28,6 +28,123 @@ fn graph_mutation_changes_content(call: &runebender::automation::agent::ToolCall
     })
 }
 
+/// The longest argument value quoted in the approval summary, in characters.
+const APPROVAL_SUMMARY_VALUE_LIMIT: usize = 60;
+
+/// The most glyph edits listed one per line in the approval summary.
+const APPROVAL_SUMMARY_EDIT_LIMIT: usize = 8;
+
+/// A short, readable account of a live request for the native approval dialog.
+///
+/// The dialog cannot scroll, so the full JSON pushes its buttons off screen.
+/// The exact request is still what approval binds to; this text only describes it.
+fn summarize_live_request(call: &runebender::automation::agent::ToolCall) -> String {
+    use std::fmt::Write as _;
+
+    let arguments = &call.arguments;
+    let mut summary = format!("Tool: {}", call.name);
+    if let Some(history) = arguments.get("history_name").and_then(|v| v.as_str()) {
+        write!(summary, "\nUndo step: {}", quote_summary_value(history))
+            .expect("writing to a String succeeds");
+    }
+    if let Some(source) = arguments.get("source").and_then(serde_json::Value::as_u64) {
+        write!(summary, "\nSource: {source}").expect("writing to a String succeeds");
+    }
+    if let Some(edits) = arguments.get("edits").and_then(|v| v.as_array()) {
+        summary.push('\n');
+        for edit in edits.iter().take(APPROVAL_SUMMARY_EDIT_LIMIT) {
+            let glyph = edit
+                .pointer("/target/glyph")
+                .and_then(|v| v.as_str())
+                .unwrap_or("(unnamed glyph)");
+            let operations = edit
+                .get("operations")
+                .and_then(|v| v.as_array())
+                .map(|operations| describe_edit_operations(operations))
+                .unwrap_or_default();
+            write!(summary, "\n• {}: {operations}", quote_summary_value(glyph))
+                .expect("writing to a String succeeds");
+        }
+        if edits.len() > APPROVAL_SUMMARY_EDIT_LIMIT {
+            write!(
+                summary,
+                "\n• and {} more glyphs",
+                edits.len() - APPROVAL_SUMMARY_EDIT_LIMIT
+            )
+            .expect("writing to a String succeeds");
+        }
+    } else if let Some(object) = arguments.as_object() {
+        for (key, value) in object {
+            if matches!(
+                key.as_str(),
+                "expected_document_epoch" | "authorization" | "history_name" | "source"
+            ) {
+                continue;
+            }
+            let text = match value {
+                serde_json::Value::String(text) => quote_summary_value(text),
+                serde_json::Value::Number(number) => number.to_string(),
+                serde_json::Value::Bool(flag) => flag.to_string(),
+                serde_json::Value::Array(items) => format!("{} items", items.len()),
+                serde_json::Value::Object(_) => "{…}".to_owned(),
+                serde_json::Value::Null => continue,
+            };
+            write!(summary, "\n{key}: {text}").expect("writing to a String succeeds");
+        }
+    }
+    summary
+}
+
+fn quote_summary_value(text: &str) -> String {
+    if text.chars().count() <= APPROVAL_SUMMARY_VALUE_LIMIT {
+        return text.to_owned();
+    }
+    let mut shortened: String = text.chars().take(APPROVAL_SUMMARY_VALUE_LIMIT).collect();
+    shortened.push('…');
+    shortened
+}
+
+/// Describe one glyph's edit operations in a few words each, joined by commas.
+fn describe_edit_operations(operations: &[serde_json::Value]) -> String {
+    let mut moved_points = 0_usize;
+    let mut parts = Vec::new();
+    for operation in operations {
+        let contours = operation.get("contours").and_then(|v| v.as_array());
+        let point_total = || {
+            contours.map_or(0, |contours| {
+                contours
+                    .iter()
+                    .filter_map(|contour| contour.get("points").and_then(|v| v.as_array()))
+                    .map(Vec::len)
+                    .sum::<usize>()
+            })
+        };
+        let contour_total = contours.map_or(0, Vec::len);
+        match operation.get("op").and_then(|v| v.as_str()).unwrap_or("unknown") {
+            "set_point" => moved_points += 1,
+            "replace_contours" => parts.push(format!(
+                "replace all outlines with {contour_total} contours ({} points)",
+                point_total()
+            )),
+            "append_contours" => parts.push(format!(
+                "add {contour_total} contours ({} points)",
+                point_total()
+            )),
+            "set_width" => parts.push(format!(
+                "set advance width to {}",
+                operation.get("width").map_or_else(String::new, ToString::to_string)
+            )),
+            "set_anchor" => parts.push("move an anchor".to_owned()),
+            other => parts.push(other.replace('_', " ")),
+        }
+    }
+    if moved_points > 0 {
+        let plural = if moved_points == 1 { "" } else { "s" };
+        parts.insert(0, format!("move {moved_points} point{plural}"));
+    }
+    parts.join(", ")
+}
+
 fn installed_in_active_source(
     project: &runebender::font::project::Project,
     result: &serde_json::Value,
@@ -120,6 +237,7 @@ impl Workspace {
             ))
         } else if requires_grant {
             match policy {
+                RemoteLivePolicy::Interactive if self.auto_approves(call) => None,
                 RemoteLivePolicy::Interactive => self.queue_live_approval(call),
                 RemoteLivePolicy::Headless {
                     allow_test_automation: false,
@@ -222,25 +340,71 @@ impl Workspace {
             self.pending_live_approval = None;
             return;
         };
-        let details = &approval.details;
-        let heading = if approval.call.name == "graph_run" {
-            "Review the Python source below before allowing this graph run."
+        let (heading, body) = if approval.call.name == "graph_run" {
+            (
+                "Review the Python source below before allowing this graph run.",
+                approval.details.clone(),
+            )
         } else {
-            "Allow this request once when the agent retries?"
+            (
+                "Allow this request once when the agent retries?",
+                summarize_live_request(&approval.call),
+            )
         };
-        if rfd::MessageDialog::new()
-            .set_title("Review Agent Request")
-            .set_description(format!("{heading}\n\n{details}"))
-            .set_level(rfd::MessageLevel::Warning)
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show()
-            == rfd::MessageDialogResult::Ok
-        {
-            self.approve_live_request();
+        const ALLOW: &str = "Allow Once";
+        const ALLOW_SESSION: &str = "Allow All Edits Until Quit";
+        const DECLINE: &str = "Decline";
+        // A graph run executes Python, so it never offers to skip later reviews.
+        let buttons = if approval.call.name == "graph_run" {
+            rfd::MessageButtons::OkCancelCustom(ALLOW.to_owned(), DECLINE.to_owned())
         } else {
-            self.pending_live_approval = None;
-            self.note = "Agent request declined".into();
+            rfd::MessageButtons::YesNoCancelCustom(
+                ALLOW.to_owned(),
+                ALLOW_SESSION.to_owned(),
+                DECLINE.to_owned(),
+            )
+        };
+        let choice = rfd::MessageDialog::new()
+            .set_title("Review Agent Request")
+            .set_description(format!("{heading}\n\n{body}"))
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(buttons)
+            .show();
+        match choice {
+            rfd::MessageDialogResult::Custom(label) if label == ALLOW_SESSION => {
+                self.live_auto_approval = true;
+                self.approve_live_request();
+                self.note = "Agent edits now apply without review until Runebender quits".into();
+            }
+            rfd::MessageDialogResult::Custom(label) if label == ALLOW => {
+                self.approve_live_request();
+            }
+            rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => {
+                self.approve_live_request();
+            }
+            _ => {
+                self.pending_live_approval = None;
+                self.note = "Agent request declined".into();
+            }
         }
+    }
+
+    /// Whether a request runs without review because auto-approval is on.
+    ///
+    /// Graph runs execute Python and always need a review of their source.
+    fn auto_approves(&self, call: &runebender::automation::agent::ToolCall) -> bool {
+        self.live_auto_approval && call.name != "graph_run"
+    }
+
+    /// Whether the native footer should offer to turn auto-approval off.
+    pub(crate) fn live_auto_approval_active(&self) -> bool {
+        self.live_auto_approval
+    }
+
+    /// Ask again before every agent edit.
+    pub(crate) fn end_live_auto_approval(&mut self) {
+        self.live_auto_approval = false;
+        self.note = "Agent edits need review again".into();
     }
 
     fn approve_live_request(&mut self) {
@@ -1049,6 +1213,79 @@ mod tests {
         let approval = app.pending_live_approval.unwrap();
         assert!(approval.details.contains(code));
         assert!(approval.details.contains(&snapshot.semantic_hash));
+    }
+
+    #[test]
+    fn approval_summary_describes_edits_without_the_payload() {
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let point = |x: i32, y: i32| json!({"x": x, "y": y, "type": "line"});
+        let call = ToolCall {
+            name: "agent_apply".into(),
+            arguments: json!({
+                "expected_document_epoch": "epoch",
+                "actor": "test",
+                "operation_key": "key",
+                "authorization": "user-approved",
+                "source": 0,
+                "history_name": "Rebuild outline",
+                "edits": [{
+                    "target": {"glyph": "alert-triangle", "glyph_id": "2",
+                        "layer": "public.default", "expected_revision": "r"},
+                    "operations": [
+                        {"op": "replace_contours", "contours": [
+                            {"points": [point(0, 0), point(10, 0), point(5, 9)]},
+                            {"points": [point(1, 1), point(5, 7), point(9, 1)]}
+                        ]},
+                        {"op": "set_point", "point_id": "1", "x": 0, "y": 0},
+                        {"op": "set_width", "width": 300}
+                    ]
+                }]
+            }),
+        };
+        let summary = summarize_live_request(&call);
+        assert_eq!(
+            summary,
+            "Tool: agent_apply\nUndo step: Rebuild outline\nSource: 0\n\n\
+             • alert-triangle: move 1 point, replace all outlines with 2 contours (6 points), \
+             set advance width to 300"
+        );
+        assert!(summary.lines().count() < 10);
+    }
+
+    #[test]
+    fn auto_approval_skips_review_for_edits_but_not_for_graph_runs() {
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let call = ToolCall {
+            name: "agent_history".into(),
+            arguments: json!({"expected_document_epoch":app.live.as_ref().unwrap().document_epoch(),
+                "actor":"test","operation_key":"auto-approved","authorization":"user-approved","direction":"undo"}),
+        };
+        app.live_auto_approval = true;
+        let result = app.call_remote_live(&call, RemoteLivePolicy::Interactive);
+        assert_ne!(result["error_code"], "editor_approval_pending");
+        assert!(app.pending_live_approval.is_none());
+
+        app.ensure_live_graph().unwrap();
+        let run = ToolCall {
+            name: "graph_run".into(),
+            arguments: json!({}),
+        };
+        assert_eq!(
+            app.call_remote_live(&run, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_pending"
+        );
+
+        app.end_live_auto_approval();
+        app.pending_live_approval = None;
+        assert_eq!(
+            app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_pending"
+        );
     }
 
     #[test]
