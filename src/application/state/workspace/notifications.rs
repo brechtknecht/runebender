@@ -14,6 +14,8 @@ use tokio::time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum BackgroundJob {
     Ai,
+    #[cfg(not(target_arch = "wasm32"))]
+    BuildCommand,
     Chat,
     Debt,
     Export,

@@ -1310,6 +1310,10 @@ impl Workspace {
                 }
             }
             A::ExportFont => self.command_export(),
+            #[cfg(not(target_arch = "wasm32"))]
+            A::RunBuildCommand => {
+                unreachable!("Save and Build Project belongs to AppState")
+            }
             #[cfg(target_arch = "wasm32")]
             A::ExportWoff2 => self.command_export_woff2(),
             #[cfg(target_arch = "wasm32")]

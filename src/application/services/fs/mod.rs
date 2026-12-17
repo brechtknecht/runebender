@@ -3,6 +3,8 @@
 
 //! Filesystem, windowing, dialogs, configuration, themes, export, and document host services.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod build_command;
 pub(crate) mod config;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod dialogs;

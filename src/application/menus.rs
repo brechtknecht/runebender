@@ -185,6 +185,8 @@ impl Entry {
             A::RevertToSaved => !app.untitled,
             #[cfg(not(target_arch = "wasm32"))]
             A::ExportFont => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            A::RunBuildCommand => !app.untitled && app.jobs.build_command_job.is_none(),
             #[cfg(target_arch = "wasm32")]
             A::ExportFont | A::ExportWoff2 => app.jobs.export_job.is_none(),
             #[cfg(target_arch = "wasm32")]
@@ -378,6 +380,8 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("File", "Save As…", Some("CmdOrCtrl+Shift+S"), A::SaveAs),
         item("File", "Revert to Saved…", None, A::RevertToSaved),
         item("File", "Export…", Some("CmdOrCtrl+Alt+E"), A::ExportFont),
+        #[cfg(not(target_arch = "wasm32"))]
+        item("File", "Save and Build Project", Some("CmdOrCtrl+B"), A::RunBuildCommand),
         #[cfg(target_arch = "wasm32")]
         item("File", "Export WOFF2…", None, A::ExportWoff2),
         #[cfg(target_arch = "wasm32")]

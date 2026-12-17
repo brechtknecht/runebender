@@ -559,6 +559,8 @@ impl Workspace {
             },
             jobs: crate::application::state::workspace::BackgroundJobs {
                 export_job: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                build_command_job: None,
                 qa: crate::application::state::workspace::QaState::default(),
                 script_jobs: None,
                 #[cfg(not(target_arch = "wasm32"))]
