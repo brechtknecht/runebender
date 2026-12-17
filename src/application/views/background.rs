@@ -158,6 +158,8 @@ fn attach(workspace: &mut Workspace) {
 fn update(workspace: &mut Workspace, job: BackgroundJob) {
     match job {
         BackgroundJob::Ai => workspace.ai_pump(),
+        #[cfg(not(target_arch = "wasm32"))]
+        BackgroundJob::BuildCommand => workspace.build_command_pump(),
         BackgroundJob::Chat => workspace.chat_pump(),
         BackgroundJob::Debt => workspace.debt_eval_pump(),
         BackgroundJob::Export => workspace.export_pump(),

@@ -28,6 +28,9 @@ pub(crate) enum AppAction {
     SaveAs,
     RevertToSaved,
     ExportFont,
+    /// Save, then run the project's `.runebender/build-command`.
+    #[cfg(not(target_arch = "wasm32"))]
+    RunBuildCommand,
     #[cfg(target_arch = "wasm32")]
     ExportWoff2,
     #[cfg(target_arch = "wasm32")]

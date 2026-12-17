@@ -466,6 +466,10 @@ pub(crate) struct BackgroundJobs {
     pub(crate) file_job: Option<PendingWorkspaceIo>,
     /// A font build running outside the UI thread.
     pub(crate) export_job: Option<export::ExportJob>,
+    /// The project's own build command, run after a save.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) build_command_job:
+        Option<crate::application::services::fs::build_command::BuildCommandJob>,
     /// The current editor revision's Google Fonts preparation job and report.
     pub(crate) qa: QaState,
     /// The one native recipe queue shared by Scripts and Graph.
@@ -852,6 +856,8 @@ enum AfterSave {
     Open(std::path::PathBuf),
     NewFont,
     Quit,
+    #[cfg(not(target_arch = "wasm32"))]
+    RunBuildCommand,
     #[cfg(all(target_os = "macos", feature = "macos-updater"))]
     RestartAfterUpdate,
 }
@@ -1141,6 +1147,35 @@ impl AppState {
                 self.opening = None;
                 self.running = false;
             }
+            AfterSave::RunBuildCommand => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.start_build_command();
+                }
+            }
+        }
+    }
+
+    /// Save pending edits without a prompt, then run the project's build command.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_and_build(&mut self) {
+        let Some(workspace) = self.workspace.as_mut() else {
+            return;
+        };
+        if workspace.file_save_running() {
+            workspace.note = "Wait for the save to finish before building".into();
+            return;
+        }
+        if !(workspace.modified || workspace.inspector.features_edited) {
+            workspace.start_build_command();
+            return;
+        }
+        if !workspace.request_save() {
+            return;
+        }
+        if workspace.file_save_running() {
+            self.after_save = Some(AfterSave::RunBuildCommand);
+        } else if !workspace.modified {
+            workspace.start_build_command();
         }
     }
 
@@ -1170,6 +1205,11 @@ impl AppState {
         }
         if action == AppAction::Quit {
             self.request_quit();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if action == AppAction::RunBuildCommand {
+            self.save_and_build();
             return;
         }
         if action == AppAction::ToggleTranslucency {
