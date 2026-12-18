@@ -94,11 +94,27 @@ fn measure(group: &GrowthGroup, reference: &[BezPath], instance: &[BezPath]) -> 
     let next = instance[exterior].bounding_box();
     // A shoulder can grow upward from a fixed baseline.
     // Moving its center of measurement would invent movement on the unchanged inside edge.
-    // Compensate only when both limits move in the same direction.
-    let translation = |a: f64, b: f64| if a * b > 0.0 { a.midpoint(b) } else { 0.0 };
+    // A rounded terminal may also retract slightly as the far edge grows.
+    // When the span changes, use the counter centers to confirm a common translation.
+    let counters = group.contours[1..]
+        .iter()
+        .map(|&i| instance[i].bounding_box().center() - reference[i].bounding_box().center());
+    let translation = |a: f64, b: f64, coordinate: fn(Vec2) -> f64| {
+        if (a - b).abs() < 1e-6
+            || (group.contours.len() > 1
+                && a * b > 0.0
+                && counters
+                    .clone()
+                    .all(|c| (coordinate(c) - a.midpoint(b)).abs() < 1e-6))
+        {
+            a.midpoint(b)
+        } else {
+            0.0
+        }
+    };
     let shift = Vec2::new(
-        translation(next.x0 - bounds.x0, next.x1 - bounds.x1),
-        translation(next.y0 - bounds.y0, next.y1 - bounds.y1),
+        translation(next.x0 - bounds.x0, next.x1 - bounds.x1, |c| c.x),
+        translation(next.y0 - bounds.y0, next.y1 - bounds.y1, |c| c.y),
     );
     let winding = reference[exterior].area().signum();
     let mut inward = Vec::new();
@@ -138,8 +154,8 @@ fn measure(group: &GrowthGroup, reference: &[BezPath], instance: &[BezPath]) -> 
 ///
 /// Samples must have corresponding point types and contour order, as supplied by
 /// [`crate::font::project::Project::interpolated_contours_at`].
-/// The estimate is a length-weighted median, removing center drift along axes where both
-/// exterior limits move in the same direction.
+/// The estimate is a length-weighted median, removing translation when both exterior limits
+/// move equally or their center shift is confirmed by the counters.
 /// Open contours are omitted; incompatible or non-finite samples return `None`.
 pub fn weight_growth(
     reference: &[PreviewContour],
@@ -254,6 +270,30 @@ mod tests {
         };
         let groups = weight_growth(&[arch(40.)], [(700., vec![arch(43.)])]).unwrap();
         assert_eq!(groups[0].samples[0].1.inward, Some(0.));
+    }
+
+    #[test]
+    fn a_retracting_terminal_is_not_a_translation() {
+        let corner = |outer, end| {
+            [
+                (outer, outer),
+                (end, outer),
+                (end, 10.),
+                (10., 10.),
+                (10., end),
+                (outer, end),
+            ]
+            .map(|position| PreviewPoint {
+                position: position.into(),
+                point_type: LayerPointType::Line,
+                smooth: false,
+            })
+            .to_vec()
+        };
+        let groups = weight_growth(&[corner(0., 60.)], [(700., vec![corner(-3., 59.5)])]).unwrap();
+        let movement = groups[0].samples[0].1;
+        assert_eq!(movement.inward, Some(0.));
+        assert_eq!(movement.outward, Some(3.));
     }
 
     #[test]
