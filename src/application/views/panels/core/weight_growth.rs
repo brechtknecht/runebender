@@ -137,11 +137,15 @@ fn charts(app: &Workspace, index: usize) -> Result<Vec<Row>, &'static str> {
         if shapes.is_empty() {
             continue;
         }
-        let mut rows = Vec::new();
+        let mut rows = vec![if shapes.len() == pattern.shapes.len() {
+            chart(&pattern.summary)
+        } else {
+            chart(&summary(&shapes))
+        }];
         if shapes.len() > 1 {
             let open = pattern.expanded;
             rows.push(Row::Disclosure {
-                label: format!("{} Shapes", shapes.len()),
+                label: "All Shapes".into(),
                 tone: Tone::Neutral,
                 open,
                 on_toggle: click(move |app| {
@@ -156,13 +160,6 @@ fn charts(app: &Workspace, index: usize) -> Result<Vec<Row>, &'static str> {
                 } else {
                     Vec::new()
                 },
-            });
-        }
-        if shapes.len() == 1 || !pattern.expanded {
-            rows.push(if shapes.len() == pattern.shapes.len() {
-                chart(&pattern.summary)
-            } else {
-                chart(&summary(&shapes))
             });
         }
         visible.push(rows);
@@ -348,14 +345,21 @@ mod tests {
         *app.weight_profile.get_mut() = Some(profile);
         let rows = charts(&app, 0).unwrap();
         let [
-            Row::Disclosure { on_toggle, .. },
             Row::WeightGrowth { group: frame, .. },
-            Row::Disclosure { .. },
+            Row::Disclosure {
+                label, on_toggle, ..
+            },
             Row::WeightGrowth { group: modules, .. },
+            Row::Disclosure {
+                label: modules_label,
+                ..
+            },
         ] = rows.as_slice()
         else {
             panic!("expected two collapsed patterns");
         };
+        assert_eq!(label, "All Shapes");
+        assert_eq!(modules_label, "All Shapes");
         assert_eq!(frame.contours, [0, 1, 2, 3]);
         assert_eq!(frame.outline.elements().len(), 8);
         assert_eq!(modules.contours.len(), 11);
@@ -363,14 +367,19 @@ mod tests {
         on_toggle(&mut app);
         app.set_axis(0, 650.);
         let expanded = charts(&app, 0).unwrap();
-        let Row::Disclosure {
-            open: true,
-            rows: children,
-            ..
-        } = &expanded[0]
+        let [
+            Row::WeightGrowth { group, .. },
+            Row::Disclosure {
+                open: true,
+                rows: children,
+                ..
+            },
+            ..,
+        ] = expanded.as_slice()
         else {
             panic!("the disclosure must stay open while scrubbing");
         };
+        assert!(Arc::ptr_eq(frame, group));
         assert_eq!(children.len(), 4);
         for (i, child) in children.iter().enumerate() {
             let Row::WeightGrowth { group, weight, .. } = child else {
