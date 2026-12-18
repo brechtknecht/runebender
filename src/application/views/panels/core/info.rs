@@ -83,6 +83,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     recipes::panel_stack((
         axes_section(app),
         masters_section(app),
+        super::weight_growth::section(app),
         inspector_sections(app),
     ))
 }

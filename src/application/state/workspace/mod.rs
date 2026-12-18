@@ -123,6 +123,16 @@ pub(crate) struct InterpPreview {
     pub(crate) geometry: Option<Arc<InstanceGeometry>>,
 }
 
+/// The weight sweep is independent of the current weight and point selection.
+pub(crate) struct WeightProfile {
+    pub(crate) glyph: String,
+    pub(crate) other_axes: Vec<f64>,
+    pub(crate) revision: u64,
+    pub(crate) groups: Vec<Arc<runebender::analysis::weight_growth::GrowthGroup>>,
+    pub(crate) outline: Arc<kurbo::BezPath>,
+    pub(crate) weights: Vec<f64>,
+}
+
 /// Every input of `Workspace::filtered_cells`.
 #[derive(Clone)]
 pub(crate) struct FilteredKey {
@@ -617,6 +627,7 @@ pub(crate) struct Workspace {
     /// The last interpolated preview outline with its inputs: glyph, axis values, revision.
     /// The canvas compares the outline by pointer, so the same inputs must give the same `Arc`.
     pub(crate) interp_preview_cache: std::cell::RefCell<Option<InterpPreview>>,
+    pub(crate) weight_profile: std::cell::RefCell<Option<WeightProfile>>,
     pub(crate) mode: Mode,
     pub(crate) selected: Option<usize>,
     pub(crate) multi_selected: Arc<std::collections::HashSet<usize>>,

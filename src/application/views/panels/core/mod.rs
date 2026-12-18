@@ -14,3 +14,4 @@ pub(crate) mod preview;
 pub(crate) mod qa;
 pub(crate) mod sections;
 pub(crate) mod tabs;
+mod weight_growth;

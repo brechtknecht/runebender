@@ -9,6 +9,14 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Added
 
+- **Weight Growth** in the glyph inspector plots where a shape gains ink as you move the `wght` slider.
+  Each thumbnail highlights one exterior contour and its counters.
+  Select a point to focus its group, or clear the selection to compare groups.
+  The marker follows the existing slider, including when it lands on a compatible master.
+  **Inward** below the baseline and **Outward** above it show positive growth in font units relative to the default weight.
+  The estimate uses corresponding contour normals and compensates for movement of both exterior limits in the same direction.
+  It describes typical edge motion rather than absolute stroke thickness.
+  It does not edit the outlines.
 - **Radius** and **Smoothing** controls under Round Corners in the Path Operations section shape fillets in font units.
   Smoothing eases a fillet into its lines, from a circular arc at 0% to a curve that starts twice as far from the corner at 100%, while its middle stays on the circle of the radius.
   Selecting existing fillets shows their radius and smoothing, and a new value reshapes them while keeping their points.

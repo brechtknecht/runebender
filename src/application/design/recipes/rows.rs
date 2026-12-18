@@ -331,6 +331,15 @@ pub(crate) enum Row {
         labels: [String; 3],
         hatch: Option<(String, [xilem::Color; 2])>,
     },
+    /// Edge motion on a shared axis, identified by the highlighted portion of the glyph.
+    WeightGrowth {
+        group: Arc<runebender::analysis::weight_growth::GrowthGroup>,
+        outline: Arc<kurbo::BezPath>,
+        weights: Vec<f64>,
+        weight: f64,
+        reference: f64,
+        extent: f64,
+    },
     /// Two or three exclusive options as one segmented control.
     Choice {
         options: Vec<String>,
@@ -685,6 +694,15 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
             labels,
             hatch,
         } => color_scale(pal, stops, labels, hatch).boxed(),
+        Row::WeightGrowth {
+            group,
+            outline,
+            weights,
+            weight,
+            reference,
+            extent,
+        } => super::weight_growth::chart(pal, group, outline, weights, weight, reference, extent)
+            .boxed(),
         Row::Choice {
             options,
             chosen,

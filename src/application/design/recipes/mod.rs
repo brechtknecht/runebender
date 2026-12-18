@@ -14,6 +14,7 @@ mod bounds;
 pub(crate) mod keyline;
 pub(crate) mod navigation;
 pub(crate) mod proof;
+mod weight_growth;
 pub(crate) use bounds::{BoundsEditor, BoundsField};
 
 use crate::application::design::controls::control::{ControlWidget, control};

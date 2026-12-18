@@ -3655,7 +3655,46 @@ impl Workspace {
         if let Some(v) = self.axis_values.get_mut(index) {
             *v = value;
         }
+        // Snapping the weight slider to a master recreates the session with new point IDs.
+        // Keep the same group in focus by matching compatible points in contour order.
+        let previous = self.font.active();
+        let selected = (matches!(self.mode, Mode::Editor(_))
+            && !self.session.selection.is_empty()
+            && self.session.host.is_none()
+            && !self.editing_backup_layer()
+            && self.font.axes.get(index).is_some_and(|a| a.tag == "wght")
+            && self
+                .font
+                .master_index_at_location(&self.axis_values)
+                .is_some_and(|i| i != previous)
+            && self
+                .font
+                .project
+                .glyph_compatibility(&self.session.glyph_name)
+                == Some(true))
+        .then(|| self.session.current_layer())
+        .flatten()
+        .map(|layer| {
+            layer
+                .contours()
+                .flat_map(|c| c.points())
+                .map(|p| self.session.selection.contains(&p.id()))
+                .collect::<Vec<_>>()
+        });
         self.apply_axis_values(false, true);
+        if previous != self.font.active()
+            && let Some(selected) = selected
+            && let Some(layer) = self.session.current_layer()
+        {
+            let points = layer
+                .contours()
+                .flat_map(|c| c.points())
+                .zip(selected)
+                .filter_map(|(point, keep)| keep.then_some(point.id()))
+                .collect::<Vec<_>>();
+            Arc::make_mut(&mut self.session).replace_point_selection(points);
+            self.refresh_coord_bufs();
+        }
     }
 
     /// Update one or two axes together from a 2D designspace map drag, rebuilding previews once.

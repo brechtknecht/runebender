@@ -334,6 +334,7 @@ impl Workspace {
             palette,
             cells,
             interp_preview_cache: std::cell::RefCell::new(None),
+            weight_profile: std::cell::RefCell::new(None),
             mode,
             selected: open.or(first),
             multi_selected: Arc::new(std::collections::HashSet::new()),
