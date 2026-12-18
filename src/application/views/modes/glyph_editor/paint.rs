@@ -8,8 +8,33 @@ use runebender::analysis::curve::CombSample;
 use super::tools::label::LabelDrag;
 use super::*;
 use crate::application::design::point_marker::{self, PointKind};
+use crate::application::design::{ControlKind, ControlStyle, Space};
 
 impl EditorWidget {
+    /// Keep the lock visible without adding a pointer target or moving the glyph.
+    pub(super) fn paint_instance_notice(&self, painter: &mut Painter<'_>) {
+        let size = self.palette.typography.caption_size;
+        let inset = Space::Md.px();
+        let height = f64::from(size) + 2.0 * Space::Sm.px();
+        let Some((label, width)) = [INSTANCE_NOTICE, "Editing locked"]
+            .into_iter()
+            .map(|label| (label, text_label::width(label, size) + 2.0 * inset))
+            .find(|(_, width)| width + 2.0 * inset <= self.size.width)
+        else {
+            return;
+        };
+        let style = ControlStyle::new(&self.palette, ControlKind::Secondary);
+        let face = style.face(false, false);
+        let center = Point::new(self.size.width / 2.0, inset + height / 2.0);
+        let bounds =
+            Rect::from_center_size(center, (width, height)).to_rounded_rect(style.radius());
+        painter.fill(bounds, face.fill).draw();
+        painter
+            .stroke(bounds, &Stroke::new(style.stroke()), face.outline)
+            .draw();
+        text_label::draw(painter, center, label, size, face.ink, Anchor::Middle);
+    }
+
     /// The other parts' outlines, handles and points, for View > Components.
     ///
     /// They use the open glyph's markers without the grid window or start arrows, so the

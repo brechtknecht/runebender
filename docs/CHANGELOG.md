@@ -9,6 +9,8 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Added
 
+- The glyph canvas shows **Editing locked** between masters.
+  Select a master to edit the outline again.
 - **Weight Growth** in the glyph inspector plots where a shape gains ink as you move the `wght` slider.
   A shape consists of an exterior contour and its counters.
   Shapes with matching inward and outward motion across the sampled weight range share one chart and thumbnail.

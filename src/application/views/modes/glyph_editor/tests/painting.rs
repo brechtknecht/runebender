@@ -9,6 +9,49 @@ use super::*;
 use crate::application::design::{POINT_RING_WIDTH, point_marker_scale};
 
 #[test]
+fn instance_notice_follows_the_edit_lock_even_without_interpolated_geometry() {
+    for width in [600, 160] {
+        let mut harness =
+            TestHarness::create_with_size(default_property_set(), widget().prepare(), (width, 400));
+        let root = harness.root_widget().id();
+        let editable = harness.render();
+        harness.edit_root_widget(|mut editor| {
+            editor.widget.read_only_instance = true;
+            editor.ctx.request_render();
+        });
+        let locked = harness.render();
+        let node = harness.access_node(root).unwrap();
+        assert!(node.description().unwrap().contains(INSTANCE_NOTICE));
+        assert_ne!(editable, locked);
+        assert!(
+            editable
+                .enumerate_pixels()
+                .all(|(x, y, pixel)| y < 40 || locked.get_pixel(x, y) == pixel)
+        );
+
+        harness.edit_root_widget(|mut editor| {
+            editor.widget.preview_mode = true;
+            editor.ctx.request_render();
+        });
+        let preview = harness.render();
+        harness.edit_root_widget(|mut editor| {
+            editor.widget.read_only_instance = false;
+            editor.ctx.request_render();
+        });
+        assert_eq!(preview, harness.render());
+        assert_eq!(
+            harness.access_node(root).unwrap().description().as_deref(),
+            Some("Glyph editor: A")
+        );
+        harness.edit_root_widget(|mut editor| {
+            editor.widget.preview_mode = false;
+            editor.ctx.request_render();
+        });
+        assert_eq!(editable, harness.render());
+    }
+}
+
+#[test]
 fn comb_scale_and_side_stay_stable_across_a_handle_drag() {
     let mut editor = widget();
     assert!(editor.comb_samples().is_empty());

@@ -81,6 +81,7 @@ use crate::application::design::{
 };
 
 const HIT_RADIUS_PX: f64 = 8.0;
+const INSTANCE_NOTICE: &str = "Editing locked · Select a master";
 const CURSOR_BLINK_HALF_CYCLE_NS: u64 = 500_000_000;
 const CURSOR_BLINK_CYCLE_NS: u64 = CURSOR_BLINK_HALF_CYCLE_NS * 2;
 /// The caret stops its blink this long after the last input and stays solid.
@@ -450,6 +451,9 @@ impl Widget for EditorWidget {
     ) {
         let _timer = crate::application::services::frame_times::PaintTimer::start();
         self.paint_canvas(painter);
+        if self.read_only_instance && !self.preview_mode {
+            self.paint_instance_notice(painter);
+        }
     }
 
     fn on_pointer_event(
@@ -613,7 +617,12 @@ impl Widget for EditorWidget {
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
-        node.set_description(format!("Glyph editor: {}", self.session.glyph_name));
+        let glyph = &self.session.glyph_name;
+        if self.read_only_instance {
+            node.set_description(format!("Glyph editor: {glyph}. {INSTANCE_NOTICE}"));
+        } else {
+            node.set_description(format!("Glyph editor: {glyph}"));
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
