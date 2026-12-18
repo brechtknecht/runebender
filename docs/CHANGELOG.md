@@ -10,11 +10,12 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 ### Added
 
 - **Weight Growth** in the glyph inspector plots where a shape gains ink as you move the `wght` slider.
-  Each thumbnail highlights one exterior contour and its counters.
-  Select a point to focus its group, or clear the selection to compare groups.
+  A shape consists of an exterior contour and its counters.
+  Shapes with matching inward and outward motion across the sampled weight range share one chart and thumbnail.
+  Expand the shape count to inspect individual shapes, or select points on the canvas to focus their shapes.
   The marker follows the existing slider, including when it lands on a compatible master.
   **Inward** below the baseline and **Outward** above it show positive growth in font units relative to the default weight.
-  The estimate uses corresponding contour normals and compensates for movement of both exterior limits in the same direction.
+  The estimate uses corresponding contour normals and compensates for translation without treating a retracting terminal as a shift of the whole shape.
   It describes typical edge motion rather than absolute stroke thickness.
   It does not edit the outlines.
 - **Radius** and **Smoothing** controls under Round Corners in the Path Operations section shape fillets in font units.

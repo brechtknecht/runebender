@@ -17,6 +17,7 @@ use crate::application::state::font_model::FontModel;
 use crate::application::views::modes::glyph_grid::Cell;
 use runebender::GlyphCategory;
 use runebender::analysis::google_fonts::{QaProfile, QaReport, Severity};
+use runebender::analysis::weight_growth::GrowthGroup;
 use runebender::font::PreviewContour;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -128,9 +129,16 @@ pub(crate) struct WeightProfile {
     pub(crate) glyph: String,
     pub(crate) other_axes: Vec<f64>,
     pub(crate) revision: u64,
-    pub(crate) groups: Vec<Arc<runebender::analysis::weight_growth::GrowthGroup>>,
+    pub(crate) patterns: Vec<WeightPattern>,
     pub(crate) outline: Arc<kurbo::BezPath>,
     pub(crate) weights: Vec<f64>,
+}
+
+/// A shared curve and the individual geometric shapes it describes.
+pub(crate) struct WeightPattern {
+    pub(crate) summary: Arc<GrowthGroup>,
+    pub(crate) shapes: Vec<Arc<GrowthGroup>>,
+    pub(crate) expanded: bool,
 }
 
 /// Every input of `Workspace::filtered_cells`.
