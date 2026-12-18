@@ -89,9 +89,17 @@ fn median(values: &mut [(f64, f64)]) -> Option<f64> {
 
 fn measure(group: &GrowthGroup, reference: &[BezPath], instance: &[BezPath]) -> EdgeGrowth {
     let exterior = group.contours[0];
-    let origin = reference[exterior].bounding_box().center();
-    // Register the two outlines before comparing the edges, so a displaced glyph is not bolder.
-    let shift = instance[exterior].bounding_box().center() - origin;
+    let bounds = reference[exterior].bounding_box();
+    let origin = bounds.center();
+    let next = instance[exterior].bounding_box();
+    // A shoulder can grow upward from a fixed baseline.
+    // Moving its center of measurement would invent movement on the unchanged inside edge.
+    // Compensate only when both limits move in the same direction.
+    let translation = |a: f64, b: f64| if a * b > 0.0 { a.midpoint(b) } else { 0.0 };
+    let shift = Vec2::new(
+        translation(next.x0 - bounds.x0, next.x1 - bounds.x1),
+        translation(next.y0 - bounds.y0, next.y1 - bounds.y1),
+    );
     let winding = reference[exterior].area().signum();
     let mut inward = Vec::new();
     let mut outward = Vec::new();
@@ -130,7 +138,8 @@ fn measure(group: &GrowthGroup, reference: &[BezPath], instance: &[BezPath]) -> 
 ///
 /// Samples must have corresponding point types and contour order, as supplied by
 /// [`crate::font::project::Project::interpolated_contours_at`].
-/// The estimate is a length-weighted median after aligning exterior bounding-box centers.
+/// The estimate is a length-weighted median, removing center drift along axes where both
+/// exterior limits move in the same direction.
 /// Open contours are omitted; incompatible or non-finite samples return `None`.
 pub fn weight_growth(
     reference: &[PreviewContour],
@@ -221,6 +230,30 @@ mod tests {
                 outward: Some(3.)
             }
         );
+    }
+
+    #[test]
+    fn a_fixed_baseline_does_not_move_the_inner_edge() {
+        let arch = |top| {
+            [
+                (-50., 0.),
+                (50., 0.),
+                (50., top),
+                (40., top),
+                (40., 10.),
+                (-40., 10.),
+                (-40., top),
+                (-50., top),
+            ]
+            .map(|position| PreviewPoint {
+                position: position.into(),
+                point_type: LayerPointType::Line,
+                smooth: false,
+            })
+            .to_vec()
+        };
+        let groups = weight_growth(&[arch(40.)], [(700., vec![arch(43.)])]).unwrap();
+        assert_eq!(groups[0].samples[0].1.inward, Some(0.));
     }
 
     #[test]
