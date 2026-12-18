@@ -20,3 +20,4 @@ pub mod spacing_sheet;
 pub mod thickness;
 pub mod vision;
 pub mod weight_debt;
+pub mod weight_growth;
