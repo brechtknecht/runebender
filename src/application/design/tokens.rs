@@ -202,6 +202,11 @@ pub(crate) fn node_section_header(pal: &super::theme::Palette) -> f64 {
 pub(crate) const RAIL_CELL_SIZE: f64 = RAIL_CELL_MAX;
 pub(crate) const RAIL_CELL_MIN: f64 = 24.0;
 pub(crate) const RAIL_CELL_MAX: f64 = 96.0;
+/// Overview glyph-grid tile range: 16 px tiles show icons at interface sizes.
+pub(crate) const GRID_CELL_MIN: f64 = 16.0;
+pub(crate) const GRID_CELL_MAX: f64 = 200.0;
+/// Overview tile sizes the footer slider locks onto while dragging.
+pub(crate) const GRID_CELL_PRESETS: [f64; 7] = [16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0];
 /// Hard offset of an ordinary glyph-grid tile shadow.
 pub(crate) const GRID_CELL_SHADOW_OFFSET: f64 = 2.0;
 /// Selected glyph-grid tiles sit one pixel farther above the grid ground.

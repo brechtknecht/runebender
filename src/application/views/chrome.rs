@@ -11,11 +11,15 @@ use crate::application::design::theme::Palette;
 use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Ground, Region, Space, row as xrow,
 };
-use crate::application::design::{MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT};
+use crate::application::design::{
+    GRID_CELL_MAX, GRID_CELL_MIN, GRID_CELL_PRESETS, MARK_SWATCH_GAP, STATUS_ICON_SIZE,
+    TITLEBAR_HEIGHT,
+};
 use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::label;
 use crate::application::views::panels::tabs::tab_strip;
 use crate::application::widgets::drag_region::drag_region;
+use crate::application::widgets::gesture_slider::{AxisPosition, SliderSnap, gesture_slider};
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::text_label::{self, Anchor};
 use crate::application::widgets::tool_group::{ToolGroup, tool_group};
@@ -415,22 +419,49 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                             Some(app.list),
                             |app: &mut Workspace| app.list = true,
                         ),
-                        recipes::neutral_slider(
-                            &app.palette,
-                            48.0,
-                            200.0,
-                            app.cell_size,
-                            |app: &mut Workspace, v| {
-                                app.cell_size = v;
-                            },
-                        )
-                        .width(Length::px(crate::application::design::STATUS_SLIDER_WIDTH)),
+                        grid_size_slider(app)
+                            .width(Length::px(crate::application::design::STATUS_SLIDER_WIDTH)),
                     ),
                 )
             }),
             inspector_toggle(app),
         ),
     ))
+}
+
+/// The overview tile-size slider. Its track is logarithmic, so the small icon
+/// sizes get as much travel as the large ones, and a drag locks onto
+/// [`GRID_CELL_PRESETS`], marking the thumb while it sits on one.
+fn grid_size_slider(app: &Workspace) -> impl WidgetView<Workspace, Widget: Sized> + use<> {
+    let on_preset = GRID_CELL_PRESETS.contains(&app.cell_size);
+    gesture_slider(
+        &app.palette,
+        GRID_CELL_MIN.log2(),
+        GRID_CELL_MAX.log2(),
+        app.cell_size.clamp(GRID_CELL_MIN, GRID_CELL_MAX).log2(),
+        |app: &mut Workspace, position, _from_pointer| {
+            app.cell_size = grid_cell_size_at(position);
+        },
+        |_app, _cancelled| {},
+    )
+    .accessibility_name("Glyph size")
+    .axis_position(on_preset.then_some(AxisPosition::Preset))
+    .pointer_snap(Some(SliderSnap {
+        values: GRID_CELL_PRESETS.iter().map(|size| size.log2()).collect(),
+        // Over a third of the narrowest gap between presets (24 to 32).
+        tolerance: 0.15,
+    }))
+}
+
+/// Tile size for a logarithmic slider position. A snapped position, or the end of
+/// the track, returns the size itself rather than its floating-point round trip.
+fn grid_cell_size_at(position: f64) -> f64 {
+    let size = position.exp2().clamp(GRID_CELL_MIN, GRID_CELL_MAX);
+    GRID_CELL_PRESETS
+        .into_iter()
+        .chain([GRID_CELL_MAX])
+        .find(|preset| (preset - size).abs() < 1e-6)
+        .unwrap_or(size)
 }
 
 /// One compact footer icon: an action when `on` is `None`, otherwise a
@@ -641,4 +672,22 @@ fn inspector_toggle(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     )
     .icon_size(STATUS_ICON_SIZE)
     .tile_size(STATUS_ICON_SIZE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_size_slider_lands_exactly_on_presets_within_range() {
+        for preset in GRID_CELL_PRESETS {
+            assert_eq!(grid_cell_size_at(preset.log2()), preset);
+        }
+        assert_eq!(grid_cell_size_at(GRID_CELL_MIN.log2()), 16.0);
+        assert_eq!(grid_cell_size_at(GRID_CELL_MAX.log2()), 200.0);
+        assert_eq!(grid_cell_size_at(0.0), GRID_CELL_MIN);
+        assert_eq!(grid_cell_size_at(10.0), GRID_CELL_MAX);
+        // A keyboard step off the smallest preset moves the size instead of rounding back.
+        assert!(grid_cell_size_at(GRID_CELL_MIN.log2() + 0.04) > GRID_CELL_MIN);
+    }
 }

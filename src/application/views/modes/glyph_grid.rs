@@ -2023,7 +2023,7 @@ mod thumbnail_tests {
             for width in [246.0, 997.0] {
                 for height in [317.0, 671.0, 843.0] {
                     grid.size = Size::new(width, height);
-                    for target in [24.0, 32.0, 48.0, 64.0, 96.0, 160.0, 192.0] {
+                    for target in [16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 160.0, 192.0] {
                         grid.metrics.cell = target;
                         let rows = grid.packed();
                         let last_scroll = grid.max_scroll_row(rows.len());

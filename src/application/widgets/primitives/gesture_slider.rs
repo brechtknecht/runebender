@@ -27,11 +27,13 @@ pub(crate) struct GestureEnded {
     cancelled: bool,
 }
 
-/// Whether the full designspace location coincides with a master.
+/// Whether a slider value sits on a marked stop: a master location or a preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AxisPosition {
     Master,
     BetweenMasters,
+    /// A slider value that sits on one of its preset stops, marked like a master.
+    Preset,
 }
 
 /// Pointer-only snap targets and their distance in slider units.
@@ -170,7 +172,10 @@ impl Widget for GestureSliderWidget {
         painter
             .stroke(thumb, &Stroke::new(stroke), dim_if_disabled(outline))
             .draw();
-        if self.axis_position == Some(AxisPosition::Master) {
+        if matches!(
+            self.axis_position,
+            Some(AxisPosition::Master | AxisPosition::Preset)
+        ) {
             painter
                 .fill(
                     Circle::new(thumb.center, SLIDER_MASTER_DOT_RADIUS),
@@ -270,6 +275,7 @@ impl Widget for GestureSliderWidget {
             node.set_description(match position {
                 AxisPosition::Master => "At a master",
                 AxisPosition::BetweenMasters => "Between masters",
+                AxisPosition::Preset => "At a preset size",
             });
         }
     }
