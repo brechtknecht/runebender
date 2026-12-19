@@ -824,7 +824,8 @@ const DIAGNOSTIC_DEFAULTS: &[(&str, ColorRgba)] = &[
     ("popcount3", ColorRgba::rgb(255, 153, 15)),
     ("popcount4", ColorRgba::rgb(255, 74, 61)),
 ];
-const MARK_LABELS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "pink"];
+/// The glyph mark labels every theme names, in swatch order.
+pub const MARK_LABELS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "pink"];
 
 fn parse_color(value: &str) -> Option<ColorRgba> {
     if let Some(hex) = value.strip_prefix('#') {

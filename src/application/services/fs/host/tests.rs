@@ -347,6 +347,7 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
         "Categories",
         "Global Scripts",
         "Filters",
+        "Colors",
         "Coordinates",
         "Transformations",
         "Curves",

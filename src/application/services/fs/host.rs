@@ -369,6 +369,7 @@ impl Workspace {
                         "Categories",
                         "Global Scripts",
                         "Filters",
+                        "Colors",
                         "Sidebar Waterfall",
                         "Basic Latin",
                         "Basic Arabic",

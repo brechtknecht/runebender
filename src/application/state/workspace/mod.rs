@@ -97,8 +97,8 @@ impl QaState {
     }
 }
 
-/// The active sidebar selection: a category chip, a language group, or a
-/// builtin or Google Fonts coverage filter.
+/// The active sidebar selection: a category chip, a language group, a
+/// builtin or Google Fonts coverage filter, or a glyph mark color.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Sel {
     Category(GlyphCategory),
@@ -108,6 +108,8 @@ pub(crate) enum Sel {
     /// A row under a language group: the group and its filter index.
     LanguageFilter(usize, usize),
     Filter(usize),
+    /// Glyphs carrying one mark label, or with `None` the unmarked glyphs.
+    Mark(Option<&'static str>),
 }
 
 pub(crate) struct InstanceGeometry {

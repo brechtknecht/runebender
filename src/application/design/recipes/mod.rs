@@ -649,6 +649,84 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     active: bool,
     on_click: F,
 ) -> impl WidgetView<Workspace> + use<F> {
+    let fg = ControlStyle::new(pal, ControlKind::Row)
+        .selected(pal, active)
+        .ink();
+    let lead = (row_marker != Marker::None)
+        .then(|| marker(row_marker, if active { fg } else { pal.text_muted }));
+    list_row_leading(pal, lead, text, trailing, active, on_click)
+}
+
+/// A sidebar row led by a glyph mark color: a round swatch for a mark,
+/// an empty ring for the glyphs without one.
+pub(crate) fn list_row_swatch<F: Fn(&mut Workspace) + Send + Sync + 'static>(
+    pal: &Palette,
+    swatch: Option<xilem::Color>,
+    text: String,
+    trailing: String,
+    active: bool,
+    on_click: F,
+) -> impl WidgetView<Workspace> + use<F> {
+    let fg = ControlStyle::new(pal, ControlKind::Row)
+        .selected(pal, active)
+        .ink();
+    let ring = if active { fg } else { pal.text_muted };
+    let keyline = pal.mark_outline;
+    let line = pal.stroke;
+    let dot = sized_box(keyed_canvas(
+        (swatch, ring, keyline, line),
+        move |_, scene, size| {
+            use masonry::imaging::Painter;
+            use masonry::kurbo::{Circle, Stroke as Pen};
+            let mut painter = Painter::new(scene);
+            let center = (size.width / 2.0, size.height / 2.0);
+            let radius = size.width.min(size.height) / 2.0;
+            match swatch {
+                Some(color) => {
+                    painter.fill(Circle::new(center, radius), color).draw();
+                    if let Some(keyline) = keyline {
+                        painter
+                            .stroke(
+                                Circle::new(center, radius - line / 2.0),
+                                &Pen::new(line),
+                                keyline,
+                            )
+                            .draw();
+                    }
+                }
+                None => {
+                    painter
+                        .stroke(
+                            Circle::new(center, radius - line.max(1.0) / 2.0),
+                            &Pen::new(line.max(1.0)),
+                            ring,
+                        )
+                        .draw();
+                }
+            }
+        },
+    ))
+    .dims(Dimensions::fixed(
+        Length::px(ROW_MARKER_SIZE),
+        Length::px(ROW_MARKER_SIZE),
+    ));
+    list_row_leading(pal, Some(dot), text, trailing, active, on_click)
+}
+
+/// The sidebar row both marked rows share: an optional lead, the name,
+/// and the count at the trailing edge.
+fn list_row_leading<F, L>(
+    pal: &Palette,
+    lead: Option<L>,
+    text: String,
+    trailing: String,
+    active: bool,
+    on_click: F,
+) -> impl WidgetView<Workspace> + use<F, L>
+where
+    F: Fn(&mut Workspace) + Send + Sync + 'static,
+    L: WidgetView<Workspace>,
+{
     let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, active);
     let fg = style.ink();
     sized_box(
@@ -657,8 +735,7 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
             row(
                 Region::Inline,
                 (
-                    (row_marker != Marker::None)
-                        .then(|| marker(row_marker, if active { fg } else { pal.text_muted })),
+                    lead,
                     label(text)
                         .text_size(pal.typography.body_size)
                         .color(fg)

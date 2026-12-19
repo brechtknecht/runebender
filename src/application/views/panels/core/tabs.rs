@@ -558,7 +558,46 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         sidebar_group(app, "Categories", cat_rows),
         (!languages.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
         sidebar_group(app, "Filters", filter_rows),
+        sidebar_group(app, "Colors", mark_filter_rows(app)),
     ))
+}
+
+/// One row for each glyph mark color in the theme's swatch order, then a
+/// row for the glyphs without a mark.
+fn mark_filter_rows(app: &Workspace) -> Vec<impl WidgetView<Workspace> + use<>> {
+    if app.collapsed.contains("Colors") {
+        return Vec::new();
+    }
+    let pal = &app.palette;
+    let marks = pal.mark_list().into_iter().filter_map(|(name, color)| {
+        let label = runebender::ui::theme::MARK_LABELS
+            .iter()
+            .copied()
+            .find(|known| *known == name)?;
+        Some((Some(label), Some(color), title_case(label)))
+    });
+    marks
+        .chain(std::iter::once((None, None, "No Color".to_owned())))
+        .map(|(label, color, text)| {
+            let sel = Sel::Mark(label);
+            recipes::list_row_swatch(
+                pal,
+                color,
+                text,
+                app.mark_count(label).to_string(),
+                app.filters.sel == sel,
+                move |app: &mut Workspace| app.filters.sel = sel,
+            )
+        })
+        .collect()
+}
+
+fn title_case(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
