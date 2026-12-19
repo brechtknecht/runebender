@@ -12,8 +12,8 @@ use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Ground, Region, Space, row as xrow,
 };
 use crate::application::design::{
-    GRID_CELL_MAX, GRID_CELL_MIN, GRID_CELL_PRESETS, MARK_SWATCH_GAP, STATUS_ICON_SIZE,
-    TITLEBAR_HEIGHT,
+    GRID_GLYPH_MAX, GRID_GLYPH_MIN, GRID_GLYPH_PRESETS, GRID_PREVIEW_EM, MARK_SWATCH_GAP,
+    STATUS_ICON_SIZE, TITLEBAR_HEIGHT,
 };
 use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::label;
@@ -429,37 +429,41 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     ))
 }
 
-/// The overview tile-size slider. Its track is logarithmic, so the small icon
-/// sizes get as much travel as the large ones, and a drag locks onto
-/// [`GRID_CELL_PRESETS`], marking the thumb while it sits on one.
+/// The overview glyph size slider, in em pixels: at 16 the overview draws a
+/// glyph's em 16 px tall, the size an icon has in an interface. Its track is
+/// logarithmic, so the small icon sizes get as much travel as the large ones,
+/// and a drag locks onto [`GRID_GLYPH_PRESETS`], marking the thumb on one.
 fn grid_size_slider(app: &Workspace) -> impl WidgetView<Workspace, Widget: Sized> + use<> {
-    let on_preset = GRID_CELL_PRESETS.contains(&app.cell_size);
+    let em = app.cell_size * GRID_PREVIEW_EM;
+    let on_preset = GRID_GLYPH_PRESETS
+        .iter()
+        .any(|preset| (preset - em).abs() < 1e-6);
     gesture_slider(
         &app.palette,
-        GRID_CELL_MIN.log2(),
-        GRID_CELL_MAX.log2(),
-        app.cell_size.clamp(GRID_CELL_MIN, GRID_CELL_MAX).log2(),
+        GRID_GLYPH_MIN.log2(),
+        GRID_GLYPH_MAX.log2(),
+        em.clamp(GRID_GLYPH_MIN, GRID_GLYPH_MAX).log2(),
         |app: &mut Workspace, position, _from_pointer| {
-            app.cell_size = grid_cell_size_at(position);
+            app.cell_size = grid_glyph_size_at(position) / GRID_PREVIEW_EM;
         },
         |_app, _cancelled| {},
     )
     .accessibility_name("Glyph size")
     .axis_position(on_preset.then_some(AxisPosition::Preset))
     .pointer_snap(Some(SliderSnap {
-        values: GRID_CELL_PRESETS.iter().map(|size| size.log2()).collect(),
-        // Over a third of the narrowest gap between presets (24 to 32).
-        tolerance: 0.15,
+        values: GRID_GLYPH_PRESETS.iter().map(|size| size.log2()).collect(),
+        // A third of the narrowest gap between presets (16 to 20).
+        tolerance: 0.11,
     }))
 }
 
-/// Tile size for a logarithmic slider position. A snapped position, or the end of
-/// the track, returns the size itself rather than its floating-point round trip.
-fn grid_cell_size_at(position: f64) -> f64 {
-    let size = position.exp2().clamp(GRID_CELL_MIN, GRID_CELL_MAX);
-    GRID_CELL_PRESETS
+/// Em size in pixels for a logarithmic slider position. A snapped position, or the
+/// end of the track, returns the size itself rather than its floating-point round trip.
+fn grid_glyph_size_at(position: f64) -> f64 {
+    let size = position.exp2().clamp(GRID_GLYPH_MIN, GRID_GLYPH_MAX);
+    GRID_GLYPH_PRESETS
         .into_iter()
-        .chain([GRID_CELL_MAX])
+        .chain([GRID_GLYPH_MAX])
         .find(|preset| (preset - size).abs() < 1e-6)
         .unwrap_or(size)
 }
@@ -680,14 +684,14 @@ mod tests {
 
     #[test]
     fn grid_size_slider_lands_exactly_on_presets_within_range() {
-        for preset in GRID_CELL_PRESETS {
-            assert_eq!(grid_cell_size_at(preset.log2()), preset);
+        for preset in GRID_GLYPH_PRESETS {
+            assert_eq!(grid_glyph_size_at(preset.log2()), preset);
         }
-        assert_eq!(grid_cell_size_at(GRID_CELL_MIN.log2()), 16.0);
-        assert_eq!(grid_cell_size_at(GRID_CELL_MAX.log2()), 200.0);
-        assert_eq!(grid_cell_size_at(0.0), GRID_CELL_MIN);
-        assert_eq!(grid_cell_size_at(10.0), GRID_CELL_MAX);
+        assert_eq!(grid_glyph_size_at(GRID_GLYPH_MIN.log2()), 16.0);
+        assert_eq!(grid_glyph_size_at(GRID_GLYPH_MAX.log2()), 120.0);
+        assert_eq!(grid_glyph_size_at(0.0), GRID_GLYPH_MIN);
+        assert_eq!(grid_glyph_size_at(10.0), GRID_GLYPH_MAX);
         // A keyboard step off the smallest preset moves the size instead of rounding back.
-        assert!(grid_cell_size_at(GRID_CELL_MIN.log2() + 0.04) > GRID_CELL_MIN);
+        assert!(grid_glyph_size_at(GRID_GLYPH_MIN.log2() + 0.04) > GRID_GLYPH_MIN);
     }
 }
