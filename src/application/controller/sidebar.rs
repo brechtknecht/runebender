@@ -135,6 +135,7 @@ impl Workspace {
                         }),
                     })
             }
+            Sel::Mark(label) => entry.mark.as_deref() == label,
         }
     }
 
@@ -199,6 +200,20 @@ impl Workspace {
         &self,
     ) -> Option<&'static runebender::ui::sidebar::CharacterFilter> {
         Self::coverage_filter_for(self.filters.sel)
+    }
+
+    /// How many glyphs carry mark `label`, or with `None` no mark.
+    pub(crate) fn mark_count(&self, label: Option<&'static str>) -> usize {
+        // Slot 0 counts the unmarked glyphs, the labels follow it.
+        let slot = label
+            .and_then(|label| {
+                runebender::ui::theme::MARK_LABELS
+                    .iter()
+                    .position(|known| *known == label)
+            })
+            .map_or(0, |i| i + 1);
+        self.font
+            .glyph_count(4, (slot, 0), || self.match_count(Sel::Mark(label)))
     }
 
     /// How many glyphs a category's subfilter holds.
@@ -772,6 +787,56 @@ mod tests {
         let incompatible = filter("incompatible");
         app.filters.sel = Sel::Filter(incompatible);
         assert!(app.filtered_cells().is_empty());
+    }
+
+    #[test]
+    fn color_filters_select_marked_and_unmarked_glyphs() {
+        use runebender::font::project::{Project, SourceInput};
+
+        let mut font = norad::Font::new();
+        for (name, label, color) in [
+            ("a", Some("green"), None),
+            ("b", None, Some("0.93,0.45,0.2,1")),
+            ("c", None, None),
+            ("d", Some("green"), None),
+        ] {
+            let mut glyph = norad::Glyph::new(name);
+            if let Some(label) = label {
+                glyph.lib.insert(
+                    "com.runebender.markLabel".into(),
+                    plist::Value::String(label.into()),
+                );
+            }
+            if let Some(color) = color {
+                glyph.lib.insert(
+                    "public.markColor".into(),
+                    plist::Value::String(color.into()),
+                );
+            }
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        let project = Project::from_source(SourceInput::from_font(font, "Marks.ufo".into()))
+            .expect("valid source fixture");
+        let mut app = Workspace::from_model(model::FontModel::from_project(project)).unwrap();
+        let names = |app: &Workspace| {
+            app.filtered_cells()
+                .iter()
+                .map(|cell| cell.name.to_string())
+                .collect::<Vec<_>>()
+        };
+
+        app.filters.sel = Sel::Mark(Some("green"));
+        assert_eq!(names(&app), ["a", "d"]);
+        assert_eq!(app.mark_count(Some("green")), 2);
+        // An unlabelled public.markColor snaps to its nearest label.
+        app.filters.sel = Sel::Mark(Some("orange"));
+        assert_eq!(names(&app), ["b"]);
+        assert_eq!(app.mark_count(Some("red")), 0);
+        app.filters.sel = Sel::Mark(None);
+        assert_eq!(names(&app), ["c"]);
+        assert_eq!(app.mark_count(None), 1);
+        app.filters.filter = "a".into();
+        assert!(names(&app).is_empty());
     }
 
     #[test]
