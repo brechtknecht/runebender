@@ -27,7 +27,8 @@ use xilem::{Color, Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET, Space, Stroke as DesignStroke,
+    GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET, GRID_PREVIEW_EM, Space,
+    Stroke as DesignStroke,
 };
 use crate::application::state::font_model::FontModel;
 use crate::application::views::render::px32;
@@ -1191,7 +1192,15 @@ impl Widget for GridWidget {
 
                 let preview_rect = Rect::new(rect.x0, rect.y0, rect.x1, rect.y1 - block);
                 let upm = self.metrics.upm.max(1.0);
-                let scale = 0.60 * (self.cell_height() - block) / upm;
+                // The overview draws the em at the slider's size even where fitting
+                // stretches the tile; a filled grid and the rail scale with the tile.
+                let fitted_em = GRID_PREVIEW_EM * (self.cell_height() - block);
+                let em = if self.metrics.compact || self.fill_layout().is_some() {
+                    fitted_em
+                } else {
+                    fitted_em.min(GRID_PREVIEW_EM * self.metrics.cell)
+                };
+                let scale = em / upm;
                 let preview_ink = if picked {
                     pal.grid_selected_glyph_ink(ink)
                 } else {
@@ -2023,7 +2032,7 @@ mod thumbnail_tests {
             for width in [246.0, 997.0] {
                 for height in [317.0, 671.0, 843.0] {
                     grid.size = Size::new(width, height);
-                    for target in [24.0, 32.0, 48.0, 64.0, 96.0, 160.0, 192.0] {
+                    for target in [16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 160.0, 192.0] {
                         grid.metrics.cell = target;
                         let rows = grid.packed();
                         let last_scroll = grid.max_scroll_row(rows.len());
