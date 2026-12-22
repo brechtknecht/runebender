@@ -1,0 +1,106 @@
+# A shareable macOS preview: main plus every open pull request and a few extra branches,
+# built as an ad-hoc signed "Runebender Preview" app that installs beside the official one.
+# Start it from the Actions tab ("Preview build" > "Run workflow"). The DMG is attached to the
+# rolling "preview" pre-release and to the run's artifacts.
+name: Preview build
+
+on:
+  # Runs once when this workflow itself changes on main, so the first preview needs no click.
+  push:
+    branches: [main]
+    paths: [.github/workflows/preview.yml]
+  workflow_dispatch:
+    inputs:
+      include_open_prs:
+        description: Merge every open pull request into main
+        type: boolean
+        default: true
+      extra_branches:
+        description: Further branches to merge, separated by spaces
+        type: string
+        default: cursor/interpolated-instance-notice-5e62 approval-dialog-summary
+      skip:
+        description: Branches to leave out, separated by spaces
+        type: string
+        default: ""
+      publish:
+        description: Replace the "preview" pre-release with this build
+        type: boolean
+        default: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_MIN_VER: "1.100.1"
+  DEFAULT_EXTRA_BRANCHES: cursor/interpolated-instance-notice-5e62 approval-dialog-summary
+
+concurrency:
+  group: preview-build
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Preview / macOS Apple silicon
+    runs-on: macos-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge open pull requests and extra branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INCLUDE_OPEN_PRS: ${{ github.event_name == 'push' || inputs.include_open_prs }}
+          EXTRA: ${{ github.event_name == 'push' && env.DEFAULT_EXTRA_BRANCHES || inputs.extra_branches }}
+          SKIP: ${{ inputs.skip }}
+        run: bash .github/scripts/preview_merge.sh "$EXTRA" "$SKIP"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_MIN_VER }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: . -> target
+          shared-key: preview-macos
+      - name: Package Runebender Preview
+        run: |
+          python3 scripts/release/package_macos.py --unsigned --without-updates \
+            --app-name "Runebender Preview" --bundle-identifier org.runebender.preview \
+            --output "$RUNNER_TEMP/preview"
+      - name: Collect the disk image
+        id: dmg
+        run: |
+          mkdir dist
+          cp "$RUNNER_TEMP"/preview/*.dmg dist/Runebender-Preview-macos-apple-silicon.dmg
+          cp "$RUNNER_TEMP"/preview/build-info.json dist/
+          cp preview-branches.md dist/
+          echo "stamp=$(date -u +%Y-%m-%d\ %H:%M) UTC" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runebender-preview-macos
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Replace the preview pre-release
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP: ${{ steps.dmg.outputs.stamp }}
+        run: |
+          {
+            echo "Preview build from $STAMP. Not signed by Apple: after dragging it to Applications,"
+            echo "open it once with right-click > Open (or System Settings > Privacy & Security > Open Anyway)."
+            echo
+            cat preview-branches.md
+          } > notes.md
+          gh release delete preview --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create preview --repo "$GITHUB_REPOSITORY" --prerelease \
+            --target "$(git rev-parse origin/main)" --title "Runebender Preview ($STAMP)" \
+            --notes-file notes.md dist/Runebender-Preview-macos-apple-silicon.dmg
