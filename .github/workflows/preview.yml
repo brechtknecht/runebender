@@ -5,6 +5,10 @@
 name: Preview build
 
 on:
+  # Runs once when this workflow itself changes on main, so the first preview needs no click.
+  push:
+    branches: [main]
+    paths: [.github/workflows/preview.yml]
   workflow_dispatch:
     inputs:
       include_open_prs:
@@ -26,13 +30,14 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: preview-build
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   RUST_MIN_VER: "1.100.1"
+  DEFAULT_EXTRA_BRANCHES: cursor/interpolated-instance-notice-5e62 approval-dialog-summary
+
+concurrency:
+  group: preview-build
+  cancel-in-progress: true
 
 jobs:
   macos:
@@ -50,8 +55,8 @@ jobs:
       - name: Merge open pull requests and extra branches
         env:
           GH_TOKEN: ${{ github.token }}
-          INCLUDE_OPEN_PRS: ${{ inputs.include_open_prs }}
-          EXTRA: ${{ inputs.extra_branches }}
+          INCLUDE_OPEN_PRS: ${{ github.event_name == 'push' || inputs.include_open_prs }}
+          EXTRA: ${{ github.event_name == 'push' && env.DEFAULT_EXTRA_BRANCHES || inputs.extra_branches }}
           SKIP: ${{ inputs.skip }}
         run: bash .github/scripts/preview_merge.sh "$EXTRA" "$SKIP"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -84,7 +89,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Replace the preview pre-release
-        if: inputs.publish
+        if: github.event_name == 'push' || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
           STAMP: ${{ steps.dmg.outputs.stamp }}
